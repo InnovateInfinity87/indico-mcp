@@ -231,8 +231,107 @@ async def test_indico_connection():
         else:
             print("⏭️  Event search test skipped")
 
-        # Test 5: Test public access
-        print("\n🧪 Test 5: Test public access...")
+        # Test 5: Test data export functionality
+        print("\n🧪 Test 5: Test data export functionality...")
+        try:
+            # Test event data export
+            print("   Testing event data export...")
+            
+            # Get a sample event ID from category search first
+            category_result = await api.get("/export/categ/0.json", {"limit": 1, "pretty": "yes"})
+            if category_result.get("results"):
+                sample_event = category_result["results"][0]
+                event_id = sample_event.get("id")
+                
+                if event_id:
+                    print(f"   Found sample event ID: {event_id}")
+                    
+                    # Test MCP get_event_details function for data export
+                    mcp_arguments = {
+                        "event_id": str(event_id),
+                        "include_contributions": True,
+                        "include_sessions": True
+                    }
+                    
+                    print(f"   Calling MCP get_event_details function with: {mcp_arguments}")
+                    mcp_result = await handle_call_tool("get_event_details", mcp_arguments)
+                    
+                    if mcp_result and len(mcp_result) > 0:
+                        response_text = mcp_result[0].text
+                        print("✅ Event data export test successful!")
+                        
+                        # Check if response contains expected data fields
+                        export_fields = ["Title:", "Description:", "Start Date:", "End Date:", "Location:"]
+                        found_fields = [field for field in export_fields if field in response_text]
+                        
+                        print(f"   Exported data fields found: {len(found_fields)}/{len(export_fields)}")
+                        print(f"   Fields: {', '.join(found_fields)}")
+                        
+                        if len(found_fields) >= 3:
+                            print("   ✅ Event data export contains comprehensive information")
+                        else:
+                            print("   ⚠️  Event data export may be missing some fields")
+                            
+                        # Show sample of exported data (first 200 chars)
+                        sample_text = response_text[:200] + "..." if len(response_text) > 200 else response_text
+                        print(f"   Sample exported data: {sample_text}")
+                        
+                    else:
+                        print("   ⚠️  Event data export returned empty response")
+                        
+                else:
+                    print("   ⚠️  No sample event ID found for export test")
+            else:
+                print("   ⚠️  No events found in root category for export test")
+                
+            # Test category data export
+            print("\n   Testing category data export...")
+            mcp_arguments = {"category_id": "0", "limit": 3}
+            print(f"   Calling MCP search_categories function with: {mcp_arguments}")
+            mcp_result = await handle_call_tool("search_categories", mcp_arguments)
+            
+            if mcp_result and len(mcp_result) > 0:
+                response_text = mcp_result[0].text
+                print("✅ Category data export test successful!")
+                
+                # Check for category export data
+                if "Category 0 contents:" in response_text:
+                    print("   ✅ Category export contains expected structure")
+                else:
+                    print("   ⚠️  Category export format may be unexpected")
+                    
+            else:
+                print("   ⚠️  Category data export returned empty response")
+                
+            # Test reservations export (if location is available)
+            if location:
+                print(f"\n   Testing reservations data export for {location}...")
+                mcp_arguments = {"location": location, "limit": 5}
+                print(f"   Calling MCP get_reservations function with: {mcp_arguments}")
+                mcp_result = await handle_call_tool("get_reservations", mcp_arguments)
+                
+                if mcp_result and len(mcp_result) > 0:
+                    response_text = mcp_result[0].text
+                    print("✅ Reservations data export test successful!")
+                    
+                    # Check for reservations export data
+                    if "reservations in" in response_text:
+                        print("   ✅ Reservations export contains expected data")
+                    else:
+                        print("   ⚠️  Reservations export format may be unexpected")
+                        
+                else:
+                    print("   ⚠️  Reservations data export returned empty response")
+            else:
+                print("   ⏭️  Reservations export test skipped (no location)")
+                
+            print("✅ Data export functionality test completed!")
+            
+        except Exception as e:
+            print(f"❌ Data export test failed: {e}")
+
+        # Test 6: Test public access
+        print("\n🧪 Test 6: Test public access...")
         try:
             public_result = await api.get(
                 "/export/categ/0.json", {"limit": 1, "pretty": "yes"}, only_public=True
@@ -244,8 +343,8 @@ async def test_indico_connection():
         except Exception as e:
             print(f"⚠️  Public access test failed: {e}")
 
-        # Test 6: Test room booking (if user wants to test it)
-        print("\n🧪 Test 6: Test room booking functionality...")
+        # Test 7: Test room booking (if user wants to test it)
+        print("\n🧪 Test 7: Test room booking functionality...")
         test_booking = (
             input(
                 "Do you want to test room booking? This requires proper permissions (y/N): "

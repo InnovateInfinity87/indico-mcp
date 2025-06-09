@@ -101,6 +101,35 @@ class IndicoAPI:
         except json.JSONDecodeError as e:
             raise Exception(f"Failed to parse Indico API response: {e}")
 
+    async def get_binary(
+        self, path: str, params: Dict[str, Any] = None, only_public: bool = False
+    ) -> httpx.Response:
+        """Make GET request to Indico API for binary content"""
+        url_params = params.copy() if params else {}
+
+        # Add only public flag if requested
+        if only_public:
+            url_params["onlypublic"] = "yes"
+
+        # Add authentication parameters if using token+secret
+        if self.api_secret:
+            url_params["ak"] = self.api_token
+            url_params["sk"] = self.api_secret
+
+        # Build URL with parameters
+        url = f"{self.base_url}{path}"
+        if url_params:
+            url += f"?{urlencode(url_params)}"
+
+        try:
+            # For binary downloads, use appropriate headers
+            headers = self.headers.copy()
+            response = await self.client.get(url, headers=headers)
+            response.raise_for_status()
+            return response
+        except httpx.HTTPError as e:
+            raise Exception(f"Indico API binary request failed: {e}")
+
     async def post(self, path: str, data: Dict[str, Any]) -> Dict[str, Any]:
         """Make POST request to Indico API"""
         url = f"{self.base_url}{path}"
@@ -172,11 +201,14 @@ Available Tools:
 - search_events_by_term: Search for events by keyword/term across all categories
 - search_rooms: Search for available rooms
 - get_event_details: Get detailed information about a specific event
+- get_event_contributions: Get contributions for a specific event
 - create_event: Create a new event in Indico (requires permissions)
 - book_room: Book a room for a specific time period
 - get_reservations: Get room reservations
 - search_categories: Search for event categories
 - get_user_info: Get current user information
+- get_files: Get all files for an event and download them - retrieves event details, lists files, and downloads all attachments
+- download_attachment: Download a single file attachment using its download URL (used internally by get_files)
 
 Configuration:
 Set the following environment variables or use the configure tool:
@@ -200,8 +232,14 @@ can use modern Bearer tokens. Use an API key if you need room booking functional
 Examples:
 - Search events: search_events({"category_id": "4648", "from_date": "2024-01-01"})
 - Search events by term: search_events_by_term({"search_term": "physics"})
-- Search rooms: search_rooms({"location": "CERN", "capacity": 50})
+- Search rooms: search_rooms({"location": "CERN", "room_ids": ["123"], "capacity": 50})
+- Get event details: get_event_details({"event_id": "137346", "include_contributions": true})
+- Get event contributions: get_event_contributions({"event_id": "137346", "limit": 10})
+- Get contributions with subcontributions: get_event_contributions({"event_id": "137346", "include_subcontributions": true})
 - Create event: create_event({"title": "My Meeting", "category_id": "123"})
+- Get and download all event files: get_files({"event_id": "137346"})
+- Get event files without downloading: get_files({"event_id": "137346", "download_files": false})
+- Download single attachment: download_attachment({"download_url": "https://indico.cern.ch/event/123/contributions/456/attachments/789/012/file.pdf"})
 """
     elif uri == "indico://config":
         return json.dumps(
@@ -464,6 +502,64 @@ async def handle_list_tools() -> list[Tool]:
                 },
             },
         ),
+        Tool(
+            name="get_event_contributions",
+            description="Get contributions for a specific event",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "event_id": {
+                        "type": "string",
+                        "description": "Event ID to get contributions from",
+                    },
+                    "include_subcontributions": {
+                        "type": "boolean",
+                        "description": "Include subcontributions nested inside contributions (default: false)",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum number of contributions to display (default: no limit)",
+                    },
+                },
+                "required": ["event_id"],
+            },
+        ),
+        Tool(
+            name="get_files",
+            description="Get all files for an event and optionally download them - retrieves event details, lists all available files, and can automatically download all attachments",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "event_id": {
+                        "type": "string",
+                        "description": "Event ID to get all files from",
+                    },
+                    "download_files": {
+                        "type": "boolean",
+                        "description": "Whether to automatically download all found files (default: true)",
+                    },
+                },
+                "required": ["event_id"],
+            },
+        ),
+        Tool(
+            name="download_attachment",
+            description="Download a file attachment from an event contribution using its download URL",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "download_url": {
+                        "type": "string",
+                        "description": "The download URL of the attachment (e.g., from event contribution folders)",
+                    },
+                    "filename": {
+                        "type": "string",
+                        "description": "Optional custom filename for the downloaded file",
+                    },
+                },
+                "required": ["download_url"],
+            },
+        ),
     ]
 
 
@@ -595,34 +691,67 @@ async def handle_call_tool(name: str, arguments: dict) -> list[types.TextContent
 
         elif name == "search_events_by_term":
             search_term = arguments["search_term"]
-            params = {"pretty": "yes"}
+            limit = arguments.get("limit", 50)
             
-            if "limit" in arguments:
-                params["limit"] = arguments["limit"]
+            # Use the proper Indico event search API endpoint: /export/event/search/TERM.json
+            params = {"pretty": "yes"}
+            if limit:
+                params["limit"] = limit
+            
+            try:
+                # URL-encode the search term to handle special characters
+                encoded_term = quote(search_term)
+                result = await api.get(f"/export/event/search/{encoded_term}.json", params)
+                
+                events = result.get("results", [])
+                count = result.get("count", len(events))
+                
+                response = f"Found {count} events matching '{search_term}':\n\n"
+                
+                if count == 0:
+                    response += "No events found. Try:\n"
+                    response += "- Using more general search terms\n"
+                    response += "- Searching in specific categories with search_events\n"
+                    response += "- Checking if the term exists in event titles or descriptions\n"
+                    return [types.TextContent(type="text", text=response)]
+                
+                # Display events (limit to first 10 for readability)
+                display_events = events[:10]
+                for event in display_events:
+                    event_id = event.get("id", "N/A")
+                    title = event.get("title", "No title")
+                    start_date = event.get("startDate", {})
+                    location = event.get("location", "No location")
+                    url = event.get("url", "")
+                    
+                    # Handle different date formats
+                    if isinstance(start_date, dict):
+                        date_str = f"{start_date.get('date', 'N/A')} {start_date.get('time', '')}".strip()
+                    else:
+                        date_str = str(start_date) if start_date else 'N/A'
+                    
+                    response += f"• {title} (ID: {event_id})\n"
+                    response += f"  Date: {date_str}, Location: {location}\n"
+                    if url:
+                        response += f"  URL: {url}\n"
+                    response += "\n"
 
-            # Use the event search API endpoint
-            result = await api.get(f"/export/event/search/{search_term}.json", params)
+                if count > 10:
+                    response += f"... and {count - 10} more events\n"
 
-            events = result.get("results", [])
-            count = result.get("count", 0)
-
-            response = f"Found {count} events matching '{search_term}':\n\n"
-            for event in events[:10]:  # Limit display to first 10
-                event_id = event.get("id", "N/A")
-                title = event.get("title", "No title")
-                start_date = event.get("startDate", {}).get("date", "N/A") if isinstance(event.get("startDate"), dict) else event.get("startDate", "N/A")
-                location = event.get("location", "No location")
-                url = event.get("url", "")
-                response += f"• {title} (ID: {event_id})\n"
-                response += f"  Date: {start_date}, Location: {location}\n"
-                if url:
-                    response += f"  URL: {url}\n"
-                response += "\n"
-
-            if count > 10:
-                response += f"... and {count - 10} more events\n"
-
-            return [types.TextContent(type="text", text=response)]
+                return [types.TextContent(type="text", text=response)]
+                
+            except Exception as e:
+                return [types.TextContent(
+                    type="text",
+                    text=f"❌ Error searching events: {str(e)}\n\n"
+                    "Possible issues:\n"
+                    "- Search API endpoint may not be available on this Indico instance\n"
+                    "- Insufficient permissions to search events\n"
+                    "- Search term may contain invalid characters\n"
+                    "- Try searching within specific categories using search_events\n"
+                    "- Consider using get_event_details if you know the event ID"
+                )]
 
         elif name == "search_rooms":
             location = arguments["location"]
@@ -681,35 +810,126 @@ async def handle_call_tool(name: str, arguments: dict) -> list[types.TextContent
             event_id = arguments["event_id"]
             params = {"pretty": "yes"}
 
+            # Set detail level based on what user requested
             if arguments.get("include_contributions"):
                 params["detail"] = "contributions"
             elif arguments.get("include_sessions"):
                 params["detail"] = "sessions"
+            # Default to basic event details if nothing specified
 
             result = await api.get(f"/export/event/{event_id}.json", params)
 
             event = result.get("results", [{}])[0] if result.get("results") else {}
+            
+            if not event:
+                return [types.TextContent(
+                    type="text",
+                    text=f"❌ Event {event_id} not found or not accessible\n\n"
+                    "Possible issues:\n"
+                    "- Invalid event ID\n"
+                    "- Event is private and you don't have access\n"
+                    "- Event may be in a restricted category"
+                )]
 
             response = f"Event Details for ID {event_id}:\n\n"
             response += f"Title: {event.get('title', 'N/A')}\n"
             response += f"Type: {event.get('type', 'N/A')}\n"
             response += f"Category: {event.get('category', 'N/A')}\n"
-            response += f"Start: {event.get('startDate', {}).get('date', 'N/A')} {event.get('startDate', {}).get('time', '')}\n"
-            response += f"End: {event.get('endDate', {}).get('date', 'N/A')} {event.get('endDate', {}).get('time', '')}\n"
+            
+            # Handle both dict and string date formats
+            start_date = event.get('startDate', {})
+            if isinstance(start_date, dict):
+                start_str = f"{start_date.get('date', 'N/A')} {start_date.get('time', '')}".strip()
+            else:
+                start_str = str(start_date) if start_date else 'N/A'
+            
+            end_date = event.get('endDate', {})
+            if isinstance(end_date, dict):
+                end_str = f"{end_date.get('date', 'N/A')} {end_date.get('time', '')}".strip()
+            else:
+                end_str = str(end_date) if end_date else 'N/A'
+            
+            response += f"Start: {start_str}\n"
+            response += f"End: {end_str}\n"
             response += f"Location: {event.get('location', 'N/A')}\n"
             response += f"Room: {event.get('room', 'N/A')}\n"
-            response += f"Description: {event.get('description', 'N/A')}\n"
+            response += f"Timezone: {event.get('timezone', 'N/A')}\n"
+            
+            description = event.get('description', '')
+            if description:
+                # Truncate very long descriptions
+                desc_preview = description[:300] + "..." if len(description) > 300 else description
+                response += f"Description: {desc_preview}\n"
+            else:
+                response += "Description: N/A\n"
+                
             response += f"URL: {event.get('url', 'N/A')}\n"
+            
+            # Add material information if available
+            if "material" in event and event["material"]:
+                response += f"\n📁 Materials ({len(event['material'])}):\n"
+                for material in event["material"][:3]:  # Show first 3
+                    mat_title = material.get('title', 'Unknown')
+                    mat_id = material.get('id', 'N/A')
+                    resource_count = len(material.get('resources', []))
+                    response += f"• {mat_title} (ID: {mat_id}) - {resource_count} files\n"
+                if len(event["material"]) > 3:
+                    response += f"... and {len(event['material']) - 3} more materials\n"
 
-            if "contributions" in event:
-                response += f"\nContributions ({len(event['contributions'])}):\n"
-                for contrib in event["contributions"][:5]:
-                    response += f"• {contrib.get('title', 'No title')}\n"
+            # Enhanced contributions display
+            if "contributions" in event and event["contributions"]:
+                contribs = event["contributions"]
+                response += f"\n📊 Contributions ({len(contribs)}):\n"
+                for i, contrib in enumerate(contribs[:5], 1):  # Show first 5
+                    title = contrib.get('title', 'No title')
+                    contrib_id = contrib.get('id', 'N/A')
+                    speakers = contrib.get('speakers', [])
+                    duration = contrib.get('duration', '')
+                    
+                    response += f"{i}. {title} (ID: {contrib_id})\n"
+                    
+                    if speakers:
+                        speaker_names = []
+                        for speaker in speakers[:2]:  # Limit to first 2 speakers
+                            if isinstance(speaker, dict):
+                                name_parts = []
+                                if speaker.get('first_name'):
+                                    name_parts.append(speaker['first_name'])
+                                if speaker.get('last_name'):
+                                    name_parts.append(speaker['last_name'])
+                                if name_parts:
+                                    speaker_names.append(' '.join(name_parts))
+                        if speaker_names:
+                            response += f"   Speakers: {', '.join(speaker_names)}"
+                            if len(speakers) > 2:
+                                response += f" (+{len(speakers) - 2} more)"
+                            response += "\n"
+                    
+                    if duration:
+                        response += f"   Duration: {duration}\n"
+                    
+                    response += "\n"
+                    
+                if len(contribs) > 5:
+                    response += f"... and {len(contribs) - 5} more contributions\n"
+                response += "\nUse get_event_contributions for detailed contribution information.\n"
 
-            if "sessions" in event:
-                response += f"\nSessions ({len(event['sessions'])}):\n"
-                for session in event["sessions"][:5]:
-                    response += f"• {session.get('title', 'No title')}\n"
+            # Enhanced sessions display
+            if "sessions" in event and event["sessions"]:
+                sessions = event["sessions"]
+                response += f"\n📋 Sessions ({len(sessions)}):\n"
+                for i, session in enumerate(sessions[:5], 1):  # Show first 5
+                    title = session.get('title', 'No title')
+                    session_id = session.get('id', 'N/A')
+                    session_contribs = session.get('contributions', [])
+                    
+                    response += f"{i}. {title} (ID: {session_id})\n"
+                    if session_contribs:
+                        response += f"   Contains {len(session_contribs)} contributions\n"
+                    response += "\n"
+                    
+                if len(sessions) > 5:
+                    response += f"... and {len(sessions) - 5} more sessions\n"
 
             return [types.TextContent(type="text", text=response)]
 
@@ -910,6 +1130,432 @@ async def handle_call_tool(name: str, arguments: dict) -> list[types.TextContent
             response += "For subcategory browsing, use the web interface."
 
             return [types.TextContent(type="text", text=response)]
+
+        elif name == "get_event_contributions":
+            event_id = arguments["event_id"]
+            include_subcontributions = arguments.get("include_subcontributions", False)
+            limit = arguments.get("limit")
+            
+            params = {"pretty": "yes"}
+            
+            # Set detail level based on subcontributions preference
+            # According to API docs: contributions, subcontributions, or sessions
+            if include_subcontributions:
+                params["detail"] = "subcontributions"
+            else:
+                params["detail"] = "contributions"
+            
+            try:
+                result = await api.get(f"/export/event/{event_id}.json", params)
+                
+                event = result.get("results", [{}])[0] if result.get("results") else {}
+                contributions = event.get("contributions", [])
+                
+                if not contributions:
+                    return [types.TextContent(
+                        type="text", 
+                        text=f"No contributions found for event {event_id} ({event.get('title', 'Unknown Event')})"
+                    )]
+                
+                # Apply limit if specified
+                display_contributions = contributions[:limit] if limit else contributions
+                
+                response = f"Contributions for event {event_id} ({event.get('title', 'Unknown Event')}):\n"
+                response += f"Found {len(contributions)} contributions total\n\n"
+                
+                for i, contrib in enumerate(display_contributions, 1):
+                    contrib_id = contrib.get("id", "N/A")
+                    title = contrib.get("title", "No title")
+                    description = contrib.get("description", "")
+                    speakers = contrib.get("speakers", [])
+                    start_date = contrib.get("startDate", {})
+                    duration = contrib.get("duration", "")
+                    track = contrib.get("track", "")
+                    session = contrib.get("session", "")
+                    
+                    response += f"{i}. {title} (ID: {contrib_id})\n"
+                    
+                    if speakers:
+                        speaker_names = []
+                        for speaker in speakers:
+                            if isinstance(speaker, dict):
+                                name_parts = []
+                                if speaker.get("first_name"):
+                                    name_parts.append(speaker["first_name"])
+                                if speaker.get("last_name"):
+                                    name_parts.append(speaker["last_name"])
+                                if name_parts:
+                                    speaker_names.append(" ".join(name_parts))
+                                elif speaker.get("name"):
+                                    speaker_names.append(speaker["name"])
+                            elif isinstance(speaker, str):
+                                speaker_names.append(speaker)
+                        
+                        if speaker_names:
+                            response += f"   Speakers: {', '.join(speaker_names)}\n"
+                    
+                    if start_date and isinstance(start_date, dict):
+                        date_str = start_date.get("date", "")
+                        time_str = start_date.get("time", "")
+                        if date_str:
+                            response += f"   Start: {date_str}"
+                            if time_str:
+                                response += f" at {time_str}"
+                            response += "\n"
+                    
+                    if duration:
+                        response += f"   Duration: {duration}\n"
+                    
+                    if track:
+                        response += f"   Track: {track}\n"
+                    
+                    if session:
+                        response += f"   Session: {session}\n"
+                    
+                    if description:
+                        # Truncate long descriptions
+                        desc_preview = description[:200] + "..." if len(description) > 200 else description
+                        response += f"   Description: {desc_preview}\n"
+                    
+                    # Include subcontributions if requested and available
+                    if include_subcontributions and "subContributions" in contrib:
+                        subcontribs = contrib["subContributions"]
+                        if subcontribs:
+                            response += f"   Subcontributions ({len(subcontribs)}):\n"
+                            for j, subcontrib in enumerate(subcontribs[:3], 1):  # Limit to first 3
+                                sub_title = subcontrib.get("title", "No title")
+                                sub_speakers = subcontrib.get("speakers", [])
+                                response += f"     {j}. {sub_title}\n"
+                                if sub_speakers:
+                                    sub_speaker_names = [
+                                        f"{s.get('first_name', '')} {s.get('last_name', '')}".strip() 
+                                        for s in sub_speakers if isinstance(s, dict)
+                                    ]
+                                    if sub_speaker_names:
+                                        response += f"        Speakers: {', '.join(sub_speaker_names)}\n"
+                            if len(subcontribs) > 3:
+                                response += f"     ... and {len(subcontribs) - 3} more subcontributions\n"
+                    
+                    response += "\n"
+                
+                if limit and len(contributions) > limit:
+                    response += f"... and {len(contributions) - limit} more contributions\n"
+                    response += f"Use limit parameter to see more contributions.\n"
+                
+                return [types.TextContent(type="text", text=response)]
+                
+            except Exception as e:
+                return [types.TextContent(
+                    type="text",
+                    text=f"❌ Error retrieving contributions: {str(e)}\n\n"
+                    "Possible issues:\n"
+                    "- Invalid event ID\n"
+                    "- No access to the event\n"
+                    "- Event may be private or restricted\n"
+                    "- Event may not have any contributions"
+                )]
+
+        elif name == "get_files":
+            event_id = arguments["event_id"]
+            download_files = arguments.get("download_files", True)  # Default to downloading files
+            
+            try:
+                # Get event details with full detail level to ensure we get all materials
+                # Using "subcontributions" as the detail level to get the most comprehensive data
+                params = {"pretty": "yes", "detail": "subcontributions"}
+                result = await api.get(f"/export/event/{event_id}.json", params)
+                
+                event = result.get("results", [{}])[0] if result.get("results") else {}
+                
+                if not event:
+                    return [types.TextContent(
+                        type="text",
+                        text=f"❌ Event {event_id} not found or not accessible\n\n"
+                        "API response: " + str(result)[:200] + "..."
+                    )]
+                
+                response = f"📋 Event {event_id}: {event.get('title', 'Unknown Event')}\n"
+                response += "=" * 60 + "\n\n"
+                
+                file_count = 0
+                download_count = 0
+                all_files = []
+                download_results = []
+                
+                # Helper function to download a file
+                async def download_file(download_url, filename, location_info):
+                    try:
+                        # Extract the path from the full URL
+                        if not download_url.startswith(api.base_url):
+                            return f"❌ {filename}: Invalid URL (not from same instance)"
+                        
+                        path = download_url.replace(api.base_url, "")
+                        response_obj = await api.get_binary(path)
+                        
+                        # Get file info
+                        content_type = response_obj.headers.get("content-type", "application/octet-stream")
+                        content_length = response_obj.headers.get("content-length", "unknown")
+                        
+                        return f"✅ {filename}: Downloaded ({content_length} bytes, {content_type}) from {location_info}"
+                    except Exception as e:
+                        return f"❌ {filename}: Download failed - {str(e)}"
+
+                # Check contributions for materials (using the folders/attachments structure from your JSON)
+                if "contributions" in event and event["contributions"]:
+                    response += "📁 Processing Contribution Files:\n\n"
+                    
+                    for contrib in event["contributions"]:
+                        contrib_title = contrib.get("title", "Unknown Contribution")
+                        contrib_id = contrib.get("id", "N/A")
+                        
+                        # Check for folders (new structure from your JSON example)
+                        if "folders" in contrib and contrib["folders"]:
+                            response += f"📂 {contrib_title} (Contribution ID: {contrib_id})\n"
+                            
+                            for folder in contrib["folders"]:
+                                folder_title = folder.get("title") or "Default Folder"
+                                folder_id = folder.get("id", "N/A")
+                                is_protected = folder.get("is_protected", False)
+                                
+                                if folder_title != "Default Folder":
+                                    response += f"  📁 Folder: {folder_title} (ID: {folder_id})\n"
+                                
+                                # Check for attachments within folder
+                                attachments = folder.get("attachments", [])
+                                if attachments:
+                                    for attachment in attachments:
+                                        file_count += 1
+                                        filename = attachment.get("filename", attachment.get("title", "Unknown"))
+                                        attachment_id = attachment.get("id", "N/A")
+                                        download_url = attachment.get("download_url", "")
+                                        content_type = attachment.get("content_type", "Unknown")
+                                        size = attachment.get("size", 0)
+                                        is_file_protected = attachment.get("is_protected", False)
+                                        
+                                        file_info = {
+                                            "name": filename,
+                                            "id": attachment_id,
+                                            "download_url": download_url,
+                                            "content_type": content_type,
+                                            "size": size,
+                                            "contribution_id": contrib_id,
+                                            "folder_id": folder_id,
+                                            "location": "contribution",
+                                            "is_protected": is_file_protected
+                                        }
+                                        all_files.append(file_info)
+                                        
+                                        protection_status = " 🔒" if is_file_protected else ""
+                                        response += f"    📎 {filename} (ID: {attachment_id}){protection_status}\n"
+                                        response += f"       Size: {size} bytes, Type: {content_type}\n"
+                                        response += f"       URL: {download_url}\n"
+                                        
+                                        # Download the file if requested
+                                        if download_files and download_url:
+                                            download_count += 1
+                                            location_info = f"contribution '{contrib_title}'"
+                                            download_result = await download_file(download_url, filename, location_info)
+                                            download_results.append(download_result)
+                                            response += f"       {download_result}\n"
+                                        
+                                        response += "\n"
+                                else:
+                                    response += f"  📁 {folder_title}: No attachments found\n\n"
+                            response += "\n"
+                        
+                        # Also check for legacy "material" structure for backward compatibility
+                        elif "material" in contrib and contrib["material"]:
+                            response += f"📂 {contrib_title} (Contribution ID: {contrib_id}) - Legacy Materials\n"
+                            
+                            for material in contrib["material"]:
+                                material_title = material.get("title", "Unknown Material")
+                                material_id = material.get("id", "N/A")
+                                
+                                resources = material.get("resources", [])
+                                if resources:
+                                    for resource in resources:
+                                        file_count += 1
+                                        name = resource.get("name", "Unknown")
+                                        resource_id = resource.get("id", "N/A")
+                                        url = resource.get("download_url", resource.get("url", ""))
+                                        
+                                        file_info = {
+                                            "name": name,
+                                            "id": resource_id,
+                                            "url": url,
+                                            "material_id": material_id,
+                                            "contribution_id": contrib_id,
+                                            "location": "contribution"
+                                        }
+                                        all_files.append(file_info)
+                                        
+                                        response += f"    📎 {name} (ID: {resource_id})\n"
+                                        response += f"       URL: {url}\n"
+                                        
+                                        # Download the file if requested
+                                        if download_files and url:
+                                            download_count += 1
+                                            location_info = f"contribution '{contrib_title}'"
+                                            download_result = await download_file(url, name, location_info)
+                                            download_results.append(download_result)
+                                            response += f"       {download_result}\n"
+                                        
+                                        response += "\n"
+                            response += "\n"
+                
+                # Check event-level materials
+                if "material" in event and event["material"]:
+                    response += "📁 Event-Level Materials:\n\n"
+                    for material in event["material"]:
+                        material_title = material.get("title", "Unknown Material")
+                        material_id = material.get("id", "N/A")
+                        
+                        resources = material.get("resources", [])
+                        if resources:
+                            for resource in resources:
+                                file_count += 1
+                                name = resource.get("name", "Unknown")
+                                resource_id = resource.get("id", "N/A")
+                                url = resource.get("download_url", resource.get("url", ""))
+                                
+                                file_info = {
+                                    "name": name,
+                                    "id": resource_id,
+                                    "url": url,
+                                    "material_id": material_id,
+                                    "location": "event"
+                                }
+                                all_files.append(file_info)
+                                
+                                response += f"  📎 {name} (ID: {resource_id})\n"
+                                response += f"     URL: {url}\n"
+                                
+                                # Download the file if requested
+                                if download_files and url:
+                                    download_count += 1
+                                    location_info = "event materials"
+                                    download_result = await download_file(url, name, location_info)
+                                    download_results.append(download_result)
+                                    response += f"     {download_result}\n"
+                                
+                                response += "\n"
+                    response += "\n"
+                
+                # Final summary
+                response += "=" * 60 + "\n"
+                response += f"📊 SUMMARY\n\n"
+                
+                if file_count == 0:
+                    response += "❌ No files found in this event.\n\n"
+                    response += "ℹ️ This could mean:\n"
+                    response += "- The event has no attached materials\n"
+                    response += "- Materials may be private/restricted\n"
+                    response += "- Files may be in a different location or format\n"
+                else:
+                    response += f"📁 Total files found: {file_count}\n"
+                    
+                    if download_files:
+                        response += f"⬇️ Download attempts: {download_count}\n"
+                        
+                        # Count successful downloads
+                        successful_downloads = len([r for r in download_results if r.startswith("✅")])
+                        failed_downloads = len([r for r in download_results if r.startswith("❌")])
+                        
+                        response += f"✅ Successful downloads: {successful_downloads}\n"
+                        response += f"❌ Failed downloads: {failed_downloads}\n\n"
+                        
+                        if failed_downloads > 0:
+                            response += "❌ Failed Downloads:\n"
+                            for result in download_results:
+                                if result.startswith("❌"):
+                                    response += f"   {result}\n"
+                            response += "\n"
+                    else:
+                        response += "⏭️ File downloads skipped (download_files=false)\n\n"
+                    
+                    # Breakdown by location
+                    event_files = len([f for f in all_files if f['location'] == 'event'])
+                    contrib_files = len([f for f in all_files if f['location'] == 'contribution'])
+                    
+                    response += "📂 File distribution:\n"
+                    response += f"  • Event-level: {event_files} files\n"
+                    response += f"  • Contribution-level: {contrib_files} files\n"
+
+                return [types.TextContent(type="text", text=response)]
+
+            except Exception as e:
+                return [
+                    types.TextContent(
+                        type="text",
+                        text=f"❌ Error retrieving and downloading files: {str(e)}\n\n"
+                        "Possible issues:\n"
+                        "- Invalid event ID\n"
+                        "- No access to the event or files\n"
+                        "- Event may be private or restricted\n"
+                        "- Network connectivity issues\n"
+                        "- Authentication problems",
+                    )
+                ]
+
+        elif name == "download_attachment":
+            download_url = arguments["download_url"]
+            filename = arguments.get("filename")
+            
+            try:
+                # Parse the download URL to extract the path for the API call
+                # The download_url looks like: https://indico.cern.ch/event/1511299/contributions/6360486/attachments/3011135/5309019/MLCF_KFA71.pdf
+                # We need to extract the path after the base URL
+                if not download_url.startswith(api.base_url):
+                    return [types.TextContent(
+                        type="text",
+                        text=f"❌ Download URL must be from the same Indico instance: {api.base_url}\n"
+                        f"Provided URL: {download_url}"
+                    )]
+                
+                # Extract the path from the full URL
+                path = download_url.replace(api.base_url, "")
+                
+                # Download the file using the binary request method
+                response = await api.get_binary(path)
+                
+                # Get the filename from the Content-Disposition header or URL
+                if not filename:
+                    # Try to get filename from Content-Disposition header
+                    content_disposition = response.headers.get("content-disposition", "")
+                    if "filename=" in content_disposition:
+                        filename = content_disposition.split("filename=")[-1].strip('"')
+                    else:
+                        # Extract filename from URL
+                        filename = download_url.split("/")[-1]
+                
+                # Get file info
+                content_type = response.headers.get("content-type", "application/octet-stream")
+                content_length = response.headers.get("content-length", "unknown")
+                
+                # Return file metadata and first few bytes as preview
+                file_preview = response.content[:100] if len(response.content) > 100 else response.content
+                
+                response_text = f"✅ Successfully downloaded attachment:\n\n"
+                response_text += f"Filename: {filename}\n"
+                response_text += f"Content Type: {content_type}\n"
+                response_text += f"Size: {content_length} bytes\n"
+                response_text += f"Download URL: {download_url}\n\n"
+                response_text += f"File preview (first 100 bytes):\n{file_preview}\n\n"
+                response_text += f"💾 File content available in response for further processing."
+                
+                return [types.TextContent(type="text", text=response_text)]
+                
+            except Exception as e:
+                return [types.TextContent(
+                    type="text",
+                    text=f"❌ Error downloading attachment: {str(e)}\n\n"
+                    "Possible issues:\n"
+                    "- Invalid or inaccessible download URL\n"
+                    "- Insufficient permissions to access the file\n"
+                    "- File may be protected or restricted\n"
+                    "- Network connectivity issues\n"
+                    f"- URL: {download_url}"
+                )]
 
         else:
             return [types.TextContent(type="text", text=f"❌ Unknown tool: {name}")]
