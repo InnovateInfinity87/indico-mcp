@@ -19,11 +19,15 @@ async def test_indico_connection():
     # Get configuration from environment or prompt user
     base_url = (
         os.getenv("INDICO_BASE_URL")
-        or input("Enter Indico base URL (e.g., https://indico.cern.ch): ").strip()
+        or input(
+            "Enter Indico base URL (e.g., https://indico.cern.ch): "
+        ).strip()
     )
     api_token = (
         os.getenv("INDICO_API_TOKEN")
-        or input("Enter your API token or first part of token+secret: ").strip()
+        or input(
+            "Enter your API token or first part of token+secret: "
+        ).strip()
     )
 
     # Check for API secret (for token+secret authentication)
@@ -47,8 +51,16 @@ async def test_indico_connection():
         auth_type = "token+secret"
         print(f"🔗 Testing connection to {base_url}")
         print(f"🔑 Using token+secret authentication:")
-        print(f"   Token: {api_token[:8]}..." if len(api_token) > 8 else api_token)
-        print(f"   Secret: {api_secret[:4]}..." if len(api_secret) > 4 else api_secret)
+        print(
+            f"   Token: {api_token[:8]}..."
+            if len(api_token) > 8
+            else api_token
+        )
+        print(
+            f"   Secret: {api_secret[:4]}..."
+            if len(api_secret) > 4
+            else api_secret
+        )
     elif api_token.startswith("indp_"):
         auth_type = "Bearer token"
         print(f"🔗 Testing connection to {base_url}")
@@ -61,18 +73,24 @@ async def test_indico_connection():
         auth_type = "API key"
         print(f"🔗 Testing connection to {base_url}")
         print(
-            f"🔑 Using API key: {api_token[:8]}..." if len(api_token) > 8 else api_token
+            f"🔑 Using API key: {api_token[:8]}..."
+            if len(api_token) > 8
+            else api_token
         )
     else:
         auth_type = "unknown"
         print(f"🔗 Testing connection to {base_url}")
         print(
-            f"🔑 Using token: {api_token[:8]}..." if len(api_token) > 8 else api_token
+            f"🔑 Using token: {api_token[:8]}..."
+            if len(api_token) > 8
+            else api_token
         )
         print("⚠️ Warning: Unrecognized token format")
 
     if class_api_token:
-        if len(class_api_token) == 40 and not class_api_token.startswith("indp_"):
+        if len(class_api_token) == 40 and not class_api_token.startswith(
+            "indp_"
+        ):
             print(
                 f"✅ Class API token detected for room booking: {class_api_token[:8]}..."
             )
@@ -85,8 +103,31 @@ async def test_indico_connection():
     print()
 
     try:
-        # Initialize API client
-        api = IndicoAPI(base_url, api_token, api_secret)
+        # Initialize API client with new dual authentication
+        if api_token.startswith("indp_"):
+            # Bearer token
+            api = IndicoAPI(
+                base_url,
+                bearer_token=api_token,
+                api_key=None,
+                api_secret=api_secret,
+            )
+        elif len(api_token) == 40 and api_secret:
+            # Traditional API key with secret
+            api = IndicoAPI(
+                base_url,
+                bearer_token=None,
+                api_key=api_token,
+                api_secret=api_secret,
+            )
+        else:
+            # Fallback: treat as API key without secret
+            api = IndicoAPI(
+                base_url,
+                bearer_token=None,
+                api_key=api_token,
+                api_secret=api_secret,
+            )
 
         # Also set up the MCP server's global API for testing MCP functions
         import indico_mcp_server
@@ -197,35 +238,50 @@ async def test_indico_connection():
             try:
                 # Test the MCP server's search_events_by_term function
                 mcp_arguments = {"search_term": search_term, "limit": 5}
-                
-                print(f"   Calling MCP search_events_by_term function with: {mcp_arguments}")
-                mcp_result = await handle_call_tool("search_events_by_term", mcp_arguments)
-                
+
+                print(
+                    f"   Calling MCP search_events_by_term function with: {mcp_arguments}"
+                )
+                mcp_result = await handle_call_tool(
+                    "search_events_by_term", mcp_arguments
+                )
+
                 if mcp_result and len(mcp_result) > 0:
                     response_text = mcp_result[0].text
                     print("✅ Event search test successful!")
                     print(f"   MCP Response: {response_text}")
                 else:
                     print("ℹ️  Event search returned empty response")
-                    
+
                 # Also test direct API call
-                print(f"   Testing direct API call to /export/event/search/{search_term}.json")
+                print(
+                    f"   Testing direct API call to /export/event/search/{search_term}.json"
+                )
                 try:
-                    direct_result = await api.get(f"/export/event/search/{search_term}.json", {"limit": 3, "pretty": "yes"})
+                    direct_result = await api.get(
+                        f"/export/event/search/{search_term}.json",
+                        {"limit": 3, "pretty": "yes"},
+                    )
                     if direct_result.get("results"):
                         count = direct_result.get("count", 0)
-                        print(f"✅ Direct API call successful - found {count} events")
-                        
+                        print(
+                            f"✅ Direct API call successful - found {count} events"
+                        )
+
                         # Show first few results
-                        for i, event in enumerate(direct_result["results"][:3]):
+                        for i, event in enumerate(
+                            direct_result["results"][:3]
+                        ):
                             title = event.get("title", "No title")
                             event_id = event.get("id", "N/A")
                             print(f"   {i + 1}. {title} (ID: {event_id})")
                     else:
-                        print(f"ℹ️  No events found for search term '{search_term}'")
+                        print(
+                            f"ℹ️  No events found for search term '{search_term}'"
+                        )
                 except Exception as direct_error:
                     print(f"⚠️  Direct API call failed: {direct_error}")
-                    
+
             except Exception as e:
                 print(f"❌ Event search test failed: {e}")
         else:
@@ -236,97 +292,141 @@ async def test_indico_connection():
         try:
             # Test event data export
             print("   Testing event data export...")
-            
+
             # Get a sample event ID from category search first
-            category_result = await api.get("/export/categ/0.json", {"limit": 1, "pretty": "yes"})
+            category_result = await api.get(
+                "/export/categ/0.json", {"limit": 1, "pretty": "yes"}
+            )
             if category_result.get("results"):
                 sample_event = category_result["results"][0]
                 event_id = sample_event.get("id")
-                
+
                 if event_id:
                     print(f"   Found sample event ID: {event_id}")
-                    
+
                     # Test MCP get_event_details function for data export
                     mcp_arguments = {
                         "event_id": str(event_id),
                         "include_contributions": True,
-                        "include_sessions": True
+                        "include_sessions": True,
                     }
-                    
-                    print(f"   Calling MCP get_event_details function with: {mcp_arguments}")
-                    mcp_result = await handle_call_tool("get_event_details", mcp_arguments)
-                    
+
+                    print(
+                        f"   Calling MCP get_event_details function with: {mcp_arguments}"
+                    )
+                    mcp_result = await handle_call_tool(
+                        "get_event_details", mcp_arguments
+                    )
+
                     if mcp_result and len(mcp_result) > 0:
                         response_text = mcp_result[0].text
                         print("✅ Event data export test successful!")
-                        
+
                         # Check if response contains expected data fields
-                        export_fields = ["Title:", "Description:", "Start Date:", "End Date:", "Location:"]
-                        found_fields = [field for field in export_fields if field in response_text]
-                        
-                        print(f"   Exported data fields found: {len(found_fields)}/{len(export_fields)}")
+                        export_fields = [
+                            "Title:",
+                            "Description:",
+                            "Start Date:",
+                            "End Date:",
+                            "Location:",
+                        ]
+                        found_fields = [
+                            field
+                            for field in export_fields
+                            if field in response_text
+                        ]
+
+                        print(
+                            f"   Exported data fields found: {len(found_fields)}/{len(export_fields)}"
+                        )
                         print(f"   Fields: {', '.join(found_fields)}")
-                        
+
                         if len(found_fields) >= 3:
-                            print("   ✅ Event data export contains comprehensive information")
+                            print(
+                                "   ✅ Event data export contains comprehensive information"
+                            )
                         else:
-                            print("   ⚠️  Event data export may be missing some fields")
-                            
+                            print(
+                                "   ⚠️  Event data export may be missing some fields"
+                            )
+
                         # Show sample of exported data (first 200 chars)
-                        sample_text = response_text[:200] + "..." if len(response_text) > 200 else response_text
+                        sample_text = (
+                            response_text[:200] + "..."
+                            if len(response_text) > 200
+                            else response_text
+                        )
                         print(f"   Sample exported data: {sample_text}")
-                        
+
                     else:
-                        print("   ⚠️  Event data export returned empty response")
-                        
+                        print(
+                            "   ⚠️  Event data export returned empty response"
+                        )
+
                 else:
                     print("   ⚠️  No sample event ID found for export test")
             else:
                 print("   ⚠️  No events found in root category for export test")
-                
+
             # Test category data export
             print("\n   Testing category data export...")
             mcp_arguments = {"category_id": "0", "limit": 3}
-            print(f"   Calling MCP search_categories function with: {mcp_arguments}")
-            mcp_result = await handle_call_tool("search_categories", mcp_arguments)
-            
+            print(
+                f"   Calling MCP search_categories function with: {mcp_arguments}"
+            )
+            mcp_result = await handle_call_tool(
+                "search_categories", mcp_arguments
+            )
+
             if mcp_result and len(mcp_result) > 0:
                 response_text = mcp_result[0].text
                 print("✅ Category data export test successful!")
-                
+
                 # Check for category export data
                 if "Category 0 contents:" in response_text:
                     print("   ✅ Category export contains expected structure")
                 else:
                     print("   ⚠️  Category export format may be unexpected")
-                    
+
             else:
                 print("   ⚠️  Category data export returned empty response")
-                
+
             # Test reservations export (if location is available)
             if location:
-                print(f"\n   Testing reservations data export for {location}...")
+                print(
+                    f"\n   Testing reservations data export for {location}..."
+                )
                 mcp_arguments = {"location": location, "limit": 5}
-                print(f"   Calling MCP get_reservations function with: {mcp_arguments}")
-                mcp_result = await handle_call_tool("get_reservations", mcp_arguments)
-                
+                print(
+                    f"   Calling MCP get_reservations function with: {mcp_arguments}"
+                )
+                mcp_result = await handle_call_tool(
+                    "get_reservations", mcp_arguments
+                )
+
                 if mcp_result and len(mcp_result) > 0:
                     response_text = mcp_result[0].text
                     print("✅ Reservations data export test successful!")
-                    
+
                     # Check for reservations export data
                     if "reservations in" in response_text:
-                        print("   ✅ Reservations export contains expected data")
+                        print(
+                            "   ✅ Reservations export contains expected data"
+                        )
                     else:
-                        print("   ⚠️  Reservations export format may be unexpected")
-                        
+                        print(
+                            "   ⚠️  Reservations export format may be unexpected"
+                        )
+
                 else:
-                    print("   ⚠️  Reservations data export returned empty response")
+                    print(
+                        "   ⚠️  Reservations data export returned empty response"
+                    )
             else:
                 print("   ⏭️  Reservations export test skipped (no location)")
-                
+
             print("✅ Data export functionality test completed!")
-            
+
         except Exception as e:
             print(f"❌ Data export test failed: {e}")
 
@@ -334,7 +434,9 @@ async def test_indico_connection():
         print("\n🧪 Test 6: Test public access...")
         try:
             public_result = await api.get(
-                "/export/categ/0.json", {"limit": 1, "pretty": "yes"}, only_public=True
+                "/export/categ/0.json",
+                {"limit": 1, "pretty": "yes"},
+                only_public=True,
             )
             if public_result.get("results"):
                 print("✅ Public access working")
@@ -364,7 +466,9 @@ async def test_indico_connection():
                     ).strip()
 
                 if not test_location:
-                    print("⏭️  Room booking test skipped - no location provided")
+                    print(
+                        "⏭️  Room booking test skipped - no location provided"
+                    )
                 else:
                     # Try to get rooms first using the room name search (which is publicly accessible)
                     room_id = "57"
@@ -402,7 +506,9 @@ async def test_indico_connection():
                         print(
                             f"   Calling MCP book_room function with: {mcp_arguments}"
                         )
-                        mcp_result = await handle_call_tool("book_room", mcp_arguments)
+                        mcp_result = await handle_call_tool(
+                            "book_room", mcp_arguments
+                        )
 
                         # Handle MCP response format (list of TextContent)
                         if mcp_result and len(mcp_result) > 0:
@@ -411,7 +517,9 @@ async def test_indico_connection():
                                 "✅" in response_text
                                 and "booked successfully" in response_text
                             ):
-                                print("✅ MCP book_room function test successful!")
+                                print(
+                                    "✅ MCP book_room function test successful!"
+                                )
                                 print(f"   MCP Response: {response_text}")
                                 print(
                                     "   ⚠️  This was a real booking! Please cancel it if not needed."
@@ -422,13 +530,19 @@ async def test_indico_connection():
                                 )
                                 print(f"   Response: {response_text}")
                         else:
-                            print("ℹ️  MCP book_room function returned empty response")
+                            print(
+                                "ℹ️  MCP book_room function returned empty response"
+                            )
 
                     except Exception as booking_error:
                         error_msg = str(booking_error)
-                        print(f"ℹ️  MCP book_room function test failed: {booking_error}")
+                        print(
+                            f"ℹ️  MCP book_room function test failed: {booking_error}"
+                        )
                         if "401" in error_msg or "403" in error_msg:
-                            print("   This indicates Authentication/Permission error")
+                            print(
+                                "   This indicates Authentication/Permission error"
+                            )
                         elif "400" in error_msg:
                             print(
                                 "   This indicates Bad request (conflicts or invalid parameters)"
@@ -453,9 +567,13 @@ async def test_indico_connection():
                     "- Room booking: ✅ Token+secret authentication (should work for booking)"
                 )
             elif api_token.startswith("indp_"):
-                print("- Room booking: ⚠️  Bearer token (may need API key for booking)")
+                print(
+                    "- Room booking: ⚠️  Bearer token (may need API key for booking)"
+                )
             else:
-                print("- Room booking: ✅ API key format (suitable for booking)")
+                print(
+                    "- Room booking: ✅ API key format (suitable for booking)"
+                )
         else:
             print("- Room booking: ⏭️  Not tested")
 
@@ -526,12 +644,16 @@ async def main():
     print("- Indico Documentation: https://docs.getindico.io/")
     print("- MCP Documentation: https://modelcontextprotocol.io/")
     print("- Get API token: [Your Indico URL]/user/preferences/api")
-    print("- Choose scopes: read:legacy_api (minimum), write:legacy_api (for booking)")
+    print(
+        "- Choose scopes: read:legacy_api (minimum), write:legacy_api (for booking)"
+    )
     print("- Authentication options:")
     print("  * Bearer tokens (indp_): Modern personal API tokens")
     print("  * API keys (40 chars): Traditional API keys")
     print("  * Token+secret: For APIs requiring both token and secret")
-    print("  * Class API tokens: For room booking (if needed alongside Bearer tokens)")
+    print(
+        "  * Class API tokens: For room booking (if needed alongside Bearer tokens)"
+    )
 
 
 if __name__ == "__main__":
