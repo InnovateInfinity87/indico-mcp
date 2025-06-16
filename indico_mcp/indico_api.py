@@ -6,10 +6,10 @@ This module provides a client for interacting with Indico (https://getindico.io/
 an event management system used at CERN and other organizations.
 
 Features:
-- Search for events, categories, and rooms
-- Create new events
-- Book rooms
-- Export event data and reservations
+- Search for events and categories
+- Get event details, contributions, and materials
+- Download event files and attachments
+- Export event data
 
 Based on Indico HTTP API documentation:
 https://docs.getindico.io/en/stable/http-api/
