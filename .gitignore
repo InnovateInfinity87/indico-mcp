@@ -10,3 +10,5 @@ wheels/
 .venv
 CLAUDE*
 .claude/
+downloads/
+node_modules/

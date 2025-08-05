@@ -1,267 +1,254 @@
 # Indico MCP Server
 
-A Model Context Protocol (MCP) server that provides tools to interact with Indico event management systems through Claude Desktop. Indico is an open-source event management platform originally developed at CERN and used by research organizations worldwide.
+[![npm version](https://badge.fury.io/js/indico-mcp-server.svg)](https://badge.fury.io/js/indico-mcp-server)
 
-## Features
+A Model Context Protocol (MCP) server for [Indico](https://getindico.io/), the event management system used at CERN and other research organizations worldwide. This server enables Claude Desktop and other MCP clients to search, retrieve, and interact with Indico events, categories, and data.
 
-- **Event Search & Discovery**: Search events by category, date range, or keyword across all categories
-- **Detailed Event Information**: Get comprehensive event details including sessions, contributions, and subcontributions
-- **File Management**: List and download all event files (materials, presentations, attachments) with automatic authentication handling
-- **Room Management**: Search rooms, make reservations, and view booking information
-- **Category Navigation**: Browse event categories and organizational structures  
-- **User Management**: Access user information and permissions
-- **Flexible Authentication**: Support for Bearer tokens, API keys, and mixed authentication modes
+## Quick Start
 
-## Installation
+### Installation via npx (Recommended)
 
-1. Install the package:
+The easiest way to use this server is with npx:
+
 ```bash
-pip install -e .
+npx indico-mcp-server
 ```
 
-2. Set up your environment variables:
-```bash
-export INDICO_BASE_URL="https://indico.cern.ch"  # Your Indico instance URL
-export INDICO_API_TOKEN="your_api_token_here"    # Your Indico API token
-export INDICO_API_SECRET="your_api_secret_here"  # Optional: API secret if required
-```
-
-## Configuration
-
-### Getting API Credentials
-
-1. Visit your Indico instance at `[Your Indico URL]/user/preferences/api`
-2. Create a new API token with the following scopes:
-   - `read:legacy_api` - For basic search and read operations (required)
-   - `write:legacy_api` - For creating events and booking rooms (optional)
-   - `read:user` - For user information (optional)
-
-### Authentication Types
-
-The server supports flexible authentication with automatic detection:
-
-1. **Bearer Tokens** (recommended): Modern tokens starting with `indp_`
-   - Best for most API operations
-   - Automatic authentication type detection
-   
-2. **API Keys with Secret**: Traditional 40-character tokens with secret
-   - Required for file downloads
-   - Required for room booking
-   - Supports both operations seamlessly
-
-3. **Mixed Authentication**: The server can use both in the same session
-   - Bearer token for general operations  
-   - API key+secret for file downloads and room booking
-   - Automatic selection based on operation type
-
-## Usage
-
-### Running the Server
+### Global Installation
 
 ```bash
-python3 indico_mcp/indico_mcp_server.py
-```
-
-### Testing Connection
-
-```bash
-python3 indico_mcp/test_mcp.py
+npm install -g indico-mcp-server
+indico-mcp-server
 ```
 
 ### Claude Desktop Integration
 
-Add this to your Claude Desktop configuration:
+Add this to your Claude Desktop configuration file:
+
+**macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
+**Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
 
 ```json
 {
   "mcpServers": {
     "indico": {
-      "command": "python3",
-      "args": ["/path/to/indico-mcp/indico_mcp/indico_mcp_server.py"],
+      "command": "npx",
+      "args": ["indico-mcp-server"]
+    }
+  }
+}
+```
+
+### VS Code + GitHub Copilot Integration
+
+Add this to your VS Code settings (`.vscode/settings.json` or user settings):
+
+```json
+{
+  "mcp.servers": {
+    "indico": {
+      "command": "npx",
+      "args": ["indico-mcp-server"],
       "env": {
         "INDICO_BASE_URL": "https://indico.cern.ch",
-        "INDICO_API_TOKEN": "your_token_here",
-        "INDICO_API_SECRET": "your_secret_here"
+        "INDICO_BEARER_TOKEN": "indp_your_token_here",
+        "INDICO_API_KEY": "your_api_key_here",
+        "INDICO_API_SECRET": "your_api_secret_here"
       }
     }
   }
 }
 ```
 
-**Authentication Options:**
+**Note**: Store sensitive tokens in environment variables or VS Code secrets for better security.
 
-1. **Bearer Token Only** (for basic operations):
-   ```json
-   "env": {
-     "INDICO_BASE_URL": "https://indico.cern.ch",
-     "INDICO_API_TOKEN": "indp_your_bearer_token_here"
-   }
-   ```
+## Features
 
-2. **API Key + Secret** (for full functionality including file downloads):
-   ```json
-   "env": {
-     "INDICO_BASE_URL": "https://indico.cern.ch", 
-     "INDICO_API_TOKEN": "your_40_char_api_key_here",
-     "INDICO_API_SECRET": "your_secret_here"
-   }
-   ```
+- 🔍 **Event Search**: Search for events by date, category, or keyword
+- 📅 **Event Details**: Get comprehensive event information including contributions and materials
+- 🏢 **Category Management**: Browse and search event categories
+- 📄 **File Access**: List and access event attachments and materials
+- 🔐 **Secure Authentication**: Support for Bearer tokens, API keys, and token+secret pairs
+- 🌍 **Multi-Instance Support**: Works with any Indico instance (CERN, universities, etc.)
 
-3. **Mixed Authentication** (Bearer token + API secret for file downloads):
-   ```json
-   "env": {
-     "INDICO_BASE_URL": "https://indico.cern.ch",
-     "INDICO_API_TOKEN": "indp_your_bearer_token_here", 
-     "INDICO_API_SECRET": "your_secret_for_downloads"
-   }
-   ```
+## Configuration
+
+The server supports two configuration methods:
+
+### Method 1: Environment Variables (VS Code/Copilot)
+
+Set these environment variables or add them to your MCP server configuration:
+
+- `INDICO_BASE_URL` - Your Indico instance URL (e.g., `https://indico.cern.ch`)
+- `INDICO_BEARER_TOKEN` - Bearer token for authentication (optional but recommended)
+- `INDICO_API_KEY` - API key for legacy authentication (optional)
+- `INDICO_API_SECRET` - API secret paired with the key (optional)
+
+### Method 2: Runtime Configuration (Claude Desktop)
+
+Use the `configure` tool through your MCP client:
+
+```javascript
+{
+  "base_url": "https://indico.cern.ch",
+  "bearer_token": "indp_your_bearer_token_here",
+  "api_key": "your_api_key_here",
+  "api_secret": "your_api_secret_here"
+}
+```
+
+### Getting API Credentials
+
+1. Go to your Indico instance (e.g., `https://indico.cern.ch`)
+2. Navigate to **User Preferences** → **API**
+3. Create a new API token with these scopes:
+   - `read:legacy_api` (for basic search and read operations)
+   - `write:legacy_api` (for creating events and booking rooms - optional)
+   - `read:user` (for user information - optional)
+
+### Authentication Types
+
+The server supports three authentication methods:
+
+1. **Bearer Tokens** (`indp_` prefixed) - Modern authentication for most operations
+2. **API Keys** (40-character strings) - Legacy authentication for some operations
+3. **Token+Secret Pairs** - Required for file downloads and certain APIs
 
 ## Available Tools
 
-### Event Management
-- **search_events**: Search for events within specific categories by date range
-- **search_events_by_term**: Search for events by keyword/term across all categories  
-- **get_event_details**: Get detailed information about a specific event, with options to include contributions and sessions
-- **get_event_contributions**: Get contributions for a specific event, with optional subcontributions
-- **create_event**: Create new events in Indico (requires write permissions)
+### Core Tools
 
-### File Management
-- **get_files**: Comprehensive file access tool that retrieves event details, lists all files, and optionally downloads all attachments automatically
-- **download_attachment**: Download individual file attachments using their download URLs
+- **`configure`** - Set up server connection and authentication
+- **`get_user_info`** - Get current user information
+- **`search_events`** - Search for events in specific categories
+- **`search_events_by_term`** - Search events by keyword across all categories
+- **`get_event_details`** - Get detailed information about a specific event
+- **`search_categories`** - Search and browse event categories
+- **`get_event_contributions`** - Get contributions/presentations for an event
+- **`get_files`** - List all files and attachments for an event
 
-### Room Management
-- **search_rooms**: Get information about specific rooms by location and room IDs
-- **book_room**: Make room reservations (requires write permissions and API key+secret authentication)
-- **get_reservations**: Get room reservations by location, date range, and other filters
+### Usage Examples
 
-### Navigation & User Management
-- **search_categories**: Browse event categories and subcategories
-- **get_user_info**: Get current user information and permissions
-
-### Configuration
-- **configure**: Set up server connection with Bearer token, API key, and API secret
-
-### File Download and Access Features
-
-The **get_files** tool provides comprehensive file access capabilities:
-- **Automatic Discovery**: Lists all files attached to an event including materials, contribution attachments, and presentation slides
-- **Bulk Download**: Downloads all files automatically when `download_files=True` parameter is used
-- **Smart Authentication**: Uses Bearer token for listing files, automatically switches to API key+secret for downloads
-- **Progress Reporting**: Shows file sizes, download status, and handles errors for protected files
-- **Flexible Usage**: Can list files without downloading by setting `download_files=False`
-
-The **download_attachment** tool enables targeted downloads:
-- Downloads individual files using their specific download URLs
-- Used internally by the get_files tool but available for direct use
-- Supports custom filenames for downloaded content
-
-## Tool Examples
-
-### Event Search and Discovery
-```
-# Search for events in a specific category
-search_events({"category_id": "4648", "from_date": "2024-01-01", "to_date": "2024-12-31"})
-
-# Search for events by keyword across all categories
-search_events_by_term({"search_term": "physics", "limit": 20})
-
-# Get detailed event information with contributions
-get_event_details({"event_id": "137346", "include_contributions": true, "include_sessions": true})
-```
-
-### File Management
-```
-# Get and automatically download all event files
-get_files({"event_id": "137346"})
-
-# List event files without downloading
-get_files({"event_id": "137346", "download_files": false})
-
-# Download a specific attachment
-download_attachment({"download_url": "https://indico.cern.ch/event/137346/material/..."})
-```
-
-### Room and Category Management
-```
-# Search for rooms at a specific location
-search_rooms({"location": "CERN", "room_ids": ["room1", "room2"]})
-
-# Book a room (requires API key+secret authentication)
-book_room({
-  "room_id": "513-1-024", 
-  "location": "CERN",
-  "start_datetime": "2024-12-25T14:30:00",
-  "end_datetime": "2024-12-25T16:30:00",
-  "reason": "Team meeting",
-  "username": "your_username"
+#### Search for events
+```javascript
+// Search in a specific category
+search_events({
+  "category_id": "4",
+  "from_date": "2024-01-01",
+  "to_date": "2024-12-31",
+  "limit": 10
 })
 
-# Browse event categories
-search_categories({"category_id": "0"})  # Root categories
+// Search by keyword
+search_events_by_term({
+  "search_term": "machine learning",
+  "limit": 20
+})
 ```
 
-## API Endpoints Used
+#### Get event details
+```javascript
+get_event_details({
+  "event_id": "1234567"
+})
+```
 
-The server uses Indico's export and HTTP APIs with smart authentication:
-
-**Event & Category APIs** (Bearer token or API key):
-- `/export/categ/{id}.json` - Category and event data
-- `/export/event/{id}.json` - Detailed event data with materials
-- `/api/user/` - User information
-
-**Room & Booking APIs** (API key+secret required):
-- `/export/room/{location}.json` - Room information  
-- `/export/reservation/{location}.json` - Room reservations
-- `/api/roomBooking/bookRoom.json` - Room booking (POST)
-
-**File Download APIs** (API key+secret required):
-- `/export/event/{id}/material/{material_id}/{resource_id}.bin` - Event material downloads
-- `/export/event/{id}/contrib/{contrib_id}/material/{folder_id}/{attachment_id}.bin` - Contribution attachment downloads
-
-The server automatically selects the appropriate authentication method based on the endpoint being accessed.
+#### Browse categories
+```javascript
+search_categories({
+  "search_term": "physics"
+})
+```
 
 ## Development
 
-### Project Structure
+### Building from Source
 
-```
-indico-mcp/
-   indico_mcp/
-      indico_mcp_server.py    # Main MCP server implementation
-      test_mcp.py             # Connection testing utility
-      install.sh              # Installation script
-   pyproject.toml              # Python project configuration
-   CLAUDE.md                   # Claude Code instructions
-   README.md                   # This file
+```bash
+git clone https://gitlab.cern.ch/epa-wp8-automate-equipment/project-astra/indico-mcp.git
+cd indico-mcp
+npm install
+npm run build
 ```
 
-### Key Components
+### Running in Development Mode
 
-- **IndicoAPI Class**: Handles authenticated HTTP requests with automatic authentication type detection
-- **MCP Handlers**: Resource and tool handlers for the Model Context Protocol
-- **Error Handling**: Comprehensive error handling for API failures and authentication issues
+```bash
+npm run dev
+```
+
+### Testing
+
+```bash
+npm test
+```
+
+## API Coverage
+
+This server implements the most commonly used Indico HTTP API endpoints:
+
+- **Export API**: `/export/categ/{id}.json`, `/export/event/{id}.json`
+- **User API**: `/api/user/`
+- **Search**: Full-text search across events and categories
+- **File Access**: Event materials and attachments
+
+## Supported Indico Instances
+
+This server works with any Indico instance, including:
+
+- [CERN Indico](https://indico.cern.ch) - The original instance at CERN
+- [UN Indico](https://indico.un.org) - United Nations events
+- University instances - Many universities run their own Indico servers
+- Private instances - Any organization using Indico
 
 ## Requirements
 
-- Python 3.12+
-- Dependencies: `mcp`, `httpx`
+- Node.js 18.0.0 or higher
 - Valid Indico API credentials
+- Network access to your Indico instance
 
-## License
+## Security
 
-This project is open source. See the license in your Indico instance for API usage terms.
+- All API credentials are handled securely and never logged
+- HTTPS is enforced for all API communications
+- Authentication tokens are validated on each request
+- No credentials are stored permanently - configuration is in-memory only
+
+## Troubleshooting
+
+### Common Issues
+
+1. **"Server not configured"** - Run the `configure` tool first with your Indico credentials
+2. **"Authentication failed"** - Check your API token and ensure it has the required scopes
+3. **"Event not found"** - Verify the event ID and check if you have permission to access it
+4. **"Network error"** - Ensure your Indico instance URL is correct and accessible
+
+### Debug Mode
+
+Set the `DEBUG` environment variable for verbose logging:
+
+```bash
+DEBUG=indico-mcp-server npx indico-mcp-server
+```
 
 ## Contributing
 
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Test with `python3 indico_mcp/test_mcp.py`
-5. Submit a pull request
+Contributions are welcome! Please see our [Contributing Guide](CONTRIBUTING.md) for details.
 
-## Support
+### Reporting Issues
 
-For issues related to:
-- **This MCP Server**: Open an issue in this repository
-- **Indico API**: Consult [Indico's documentation](https://docs.getindico.io/)
-- **MCP Protocol**: See [Model Context Protocol docs](https://modelcontextprotocol.io/)
+If you encounter any issues, please report them on our [GitLab Issues](https://gitlab.cern.ch/epa-wp8-automate-equipment/project-astra/indico-mcp/-/issues) page.
+
+## License
+
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+
+## Related Projects
+
+- [Indico](https://getindico.io/) - The event management system this server interfaces with
+- [Model Context Protocol](https://modelcontextprotocol.io/) - The protocol this server implements
+- [Claude Desktop](https://claude.ai/) - AI assistant that can use this server
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for a list of changes and version history.
