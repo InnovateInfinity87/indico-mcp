@@ -616,13 +616,9 @@ async def handle_call_tool(
                 arguments["event_id"], arguments.get("download_files", True)
             )
         elif name == "download_attachment":
-            return [
-                types.TextContent(
-                    type="text",
-                    text="❌ Direct attachment download not yet implemented. "
-                    "Use get_files to download all event files instead.",
-                )
-            ]
+            return await client.download_single_attachment(
+                arguments["download_url"], arguments.get("filename")
+            )
         else:
             return [
                 types.TextContent(type="text", text=f"❌ Unknown tool: {name}")

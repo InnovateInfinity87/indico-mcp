@@ -784,6 +784,63 @@ class IndicoClient:
                 )
             ]
 
+    async def download_file_with_auth(self, file_info: Dict[str, Any], event_id: str) -> Optional[httpx.Response]:
+        """Try multiple methods to download a file with proper authentication"""
+        download_methods = []
+        
+        # Method 1: Use download_url if available
+        if file_info.get("download_url"):
+            url = file_info["download_url"]
+            if url.startswith(self.api.base_url):
+                path = url[len(self.api.base_url):]
+            else:
+                path = url
+            download_methods.append(("download_url", path))
+        
+        # Method 2: Modern API paths
+        download_methods.extend([
+            ("modern_api", file_info.get("api_path", "")),
+            ("legacy_export", file_info.get("legacy_path", "")),
+        ])
+        
+        # Method 3: Alternative paths
+        alt_paths = [
+            f"/event/{event_id}/contributions/{file_info.get('contrib_id', '')}/attachments/{file_info.get('attachment_id', '')}/download",
+            f"/api/events/{event_id}/contributions/{file_info.get('contrib_id', '')}/materials/{file_info.get('folder_id', '')}/{file_info.get('attachment_id', '')}",
+            f"/event/{event_id}/material/{file_info.get('folder_id', '')}/{file_info.get('attachment_id', '')}",
+            f"/event/{file_info.get('contrib_id', '')}/material/{file_info.get('folder_id', '')}/{file_info.get('attachment_id', '')}"
+        ]
+        download_methods.extend([(f"alternative_{i}", path) for i, path in enumerate(alt_paths)])
+        
+        for method, path in download_methods:
+            if not path:
+                continue
+                
+            try:
+                print(f"*** Trying {method}: {path}")
+                
+                # Try with token+secret authentication first
+                if self.api.api_secret:
+                    response = await self.api.get_binary(path, force_token_secret=True)
+                    if response.status_code < 400:
+                        print(f"Success with {method} (token+secret): {response.status_code}")
+                        return response
+                
+                # Try with bearer token authentication
+                if self.api.bearer_token:
+                    response = await self.api.get_binary(path, force_token_secret=False)
+                    if response.status_code < 400:
+                        print(f"Success with {method} (bearer): {response.status_code}")
+                        return response
+                        
+                print(f"{method} failed: {response.status_code if 'response' in locals() else 'No response'}")
+                
+            except Exception as e:
+                print(f"{method} error: {e}")
+                continue
+        
+        return None
+
     async def get_files(
         self,
         event_id: str,
@@ -886,7 +943,9 @@ class IndicoClient:
                                 file_size = attachment.get(
                                     "size", "unknown size"
                                 )
-
+                                # Check if attachment has download_url
+                                download_url = attachment.get("download_url") or attachment.get("url")
+                                
                                 files_found.append(
                                     {
                                         "filename": filename,
@@ -896,7 +955,9 @@ class IndicoClient:
                                         "size": file_size,
                                         "source": f"Contribution: {contrib_title} / Folder: {folder_title}",
                                         "type": "contribution_attachment",
-                                        "api_path": f"/export/event/{event_id}/contrib/{contrib_id}/material/{folder_id}/{attachment_id}.bin",
+                                        "download_url": download_url,
+                                        "api_path": f"/event/{event_id}/contributions/{contrib_id}/attachments/{attachment_id}/{filename}",
+                                        "legacy_path": f"/export/event/{event_id}/contrib/{contrib_id}/material/{folder_id}/{attachment_id}.bin",
                                     }
                                 )
 
@@ -916,11 +977,10 @@ class IndicoClient:
                 if download_files:
                     response += "🔽 Downloading files...\n\n"
 
-                    # Check if we have API secret for file downloads
-                    if not self.api.api_secret:
-                        response += "❌ File downloads require API secret authentication.\n"
-                        response += "The file export API requires both token and secret.\n"
-                        response += "Please configure with both api_token and api_secret.\n\n"
+                    # Check if we have any authentication for file downloads
+                    if not (self.api.api_secret or self.api.bearer_token or self.api.api_key):
+                        response += "❌ File downloads require authentication (API token, bearer token, or api_key+secret).\n"
+                        response += "Please configure authentication credentials.\n\n"
                         response += "Files found but not downloaded:\n"
                         for i, file_info in enumerate(files_found, 1):
                             response += f"{i}. {file_info['filename']}\n"
@@ -938,15 +998,11 @@ class IndicoClient:
 
                     for file_info in files_found[:max_downloads]:
                         try:
-                            # Use the file export API to download the file
-                            # File API requires token+secret authentication
-                            print("*** getting file:", file_info["api_path"])
-                            file_response = await self.api.get_binary(
-                                file_info["api_path"], force_token_secret=True
-                            )
-                            print(
-                                f"Response status: {file_response.status_code}"
-                            )
+                            # Use the new download method with better error handling
+                            file_response = await self.download_file_with_auth(file_info, event_id)
+                            
+                            if not file_response:
+                                raise Exception(f"All download methods failed for {file_info['filename']}")
 
                             # Get file metadata
                             content_type = file_response.headers.get(
@@ -1100,6 +1156,127 @@ class IndicoClient:
                     "- Event is private and you don't have access\n"
                     "- Network connectivity issues\n"
                     "- API endpoint may not be available",
+                )
+            ]
+
+    async def download_single_attachment(
+        self, download_url: str, filename: Optional[str] = None
+    ) -> list[types.TextContent]:
+        """Download a single file attachment using its download URL"""
+        try:
+            # Extract path from URL if it's a full URL
+            if download_url.startswith(self.api.base_url):
+                path = download_url[len(self.api.base_url):]
+            elif download_url.startswith("http"):
+                # External URL, can't download with our API
+                return [
+                    types.TextContent(
+                        type="text",
+                        text=f"❌ Cannot download external URL: {download_url}\n"
+                        "Only URLs from the configured Indico instance can be downloaded.",
+                    )
+                ]
+            else:
+                path = download_url
+
+            # Use our download method
+            fake_file_info = {
+                "filename": filename or "downloaded_file",
+                "download_url": download_url,
+                "api_path": path,
+                "legacy_path": path,
+            }
+            
+            file_response = await self.download_file_with_auth(fake_file_info, "unknown")
+            
+            if not file_response:
+                return [
+                    types.TextContent(
+                        type="text",
+                        text=f"❌ Failed to download file from {download_url}\n"
+                        "All download methods failed. Check URL and authentication.",
+                    )
+                ]
+
+            # Get file metadata
+            content_type = file_response.headers.get(
+                "content-type", "application/octet-stream"
+            )
+            content_length = file_response.headers.get(
+                "content-length", str(len(file_response.content))
+            )
+
+            # Generate filename if not provided
+            if not filename:
+                # Try to extract from URL
+                url_parts = download_url.split("/")
+                filename = url_parts[-1] if url_parts else "downloaded_file"
+                # Clean up filename
+                filename = "".join(
+                    c for c in filename if c.isalnum() or c in (" ", ".", "-", "_")
+                ).rstrip()
+                if not filename:
+                    filename = "downloaded_file"
+
+            # Save file to local filesystem
+            import os
+
+            save_dir = "downloads/single_attachments"
+            os.makedirs(save_dir, exist_ok=True)
+
+            # Sanitize filename to prevent path issues
+            safe_filename = "".join(
+                c for c in filename if c.isalnum() or c in (" ", ".", "-", "_")
+            ).rstrip()
+            if not safe_filename:
+                safe_filename = "downloaded_file"
+
+            file_path = os.path.join(save_dir, safe_filename)
+
+            # Handle duplicate filenames
+            counter = 1
+            original_path = file_path
+            while os.path.exists(file_path):
+                name, ext = os.path.splitext(original_path)
+                file_path = f"{name}_{counter}{ext}"
+                counter += 1
+
+            # Write the binary content to file
+            with open(file_path, "wb") as f:
+                f.write(file_response.content)
+
+            response = f"✅ Downloaded single attachment:\n\n"
+            response += f"Filename: {filename}\n"
+            response += f"Size: {content_length} bytes\n"
+            response += f"Type: {content_type}\n"
+            response += f"Downloaded from: {download_url}\n"
+            response += f"Saved to: {file_path}\n\n"
+
+            # Include file content preview
+            file_content = self._extract_file_content(
+                file_response.content, content_type, filename
+            )
+            if file_content:
+                # Limit content preview to reasonable size
+                content_preview = (
+                    file_content[:1000] + "..." if len(file_content) > 1000 else file_content
+                )
+                response += f"Content preview:\n{content_preview}\n"
+            else:
+                response += "Content: [Binary file - content not extracted]\n"
+
+            return [types.TextContent(type="text", text=response)]
+
+        except Exception as e:
+            return [
+                types.TextContent(
+                    type="text",
+                    text=f"❌ Error downloading attachment: {str(e)}\n\n"
+                    "Possible issues:\n"
+                    "- Invalid download URL\n"
+                    "- File is private and you don't have access\n"
+                    "- Network connectivity issues\n"
+                    "- Authentication problems",
                 )
             ]
 

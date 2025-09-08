@@ -37,9 +37,9 @@ class IndicoMcpServer {
 
   private initializeFromEnvironment() {
     const baseUrl = process.env.INDICO_BASE_URL;
-    const bearerToken = process.env.INDICO_BEARER_TOKEN;
-    const apiKey = process.env.INDICO_API_KEY;
-    const apiSecret = process.env.INDICO_API_SECRET;
+    const bearerToken = process.env.BEARER_TOKEN || process.env.INDICO_BEARER_TOKEN;
+    const apiKey = process.env.API_KEY || process.env.INDICO_API_KEY;
+    const apiSecret = process.env.API_SECRET || process.env.INDICO_API_SECRET;
 
     if (baseUrl) {
       this.config = {
@@ -239,16 +239,177 @@ class IndicoMcpServer {
           },
           {
             name: 'get_files',
-            description: 'Get all files for an event - retrieves event details, lists all available files',
+            description: 'Get all files for an event and optionally download them - retrieves event details, lists files, and can automatically download all attachments',
             inputSchema: {
               type: 'object',
               properties: {
                 event_id: {
                   type: 'string',
-                  description: 'Event ID to get files for'
+                  description: 'Event ID to get all files from'
+                },
+                download_files: {
+                  type: 'boolean',
+                  description: 'Whether to automatically download all found files (default: false)'
                 }
               },
               required: ['event_id']
+            }
+          },
+          {
+            name: 'search_rooms',
+            description: 'Get information about specific rooms in Indico',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                location: {
+                  type: 'string',
+                  description: 'Location (e.g., CERN)'
+                },
+                room_ids: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description: 'List of room IDs to get information for (required due to API format /export/room/LOCATION/ID.TYPE)'
+                },
+                capacity: {
+                  type: 'number',
+                  description: 'Minimum room capacity (for filtering results)'
+                },
+                equipment: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description: 'Required equipment (for filtering results)'
+                }
+              },
+              required: ['location', 'room_ids']
+            }
+          },
+          {
+            name: 'create_event',
+            description: 'Create a new event in Indico (requires write permissions)',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                title: {
+                  type: 'string',
+                  description: 'Event title'
+                },
+                category_id: {
+                  type: 'string',
+                  description: 'Category ID where to create the event'
+                },
+                event_type: {
+                  type: 'string',
+                  enum: ['lecture', 'meeting', 'conference'],
+                  description: 'Type of event'
+                },
+                start_date: {
+                  type: 'string',
+                  description: 'Start date and time (ISO format)'
+                },
+                end_date: {
+                  type: 'string',
+                  description: 'End date and time (ISO format)'
+                },
+                timezone: {
+                  type: 'string',
+                  description: 'Timezone (e.g., Europe/Zurich)'
+                },
+                description: {
+                  type: 'string',
+                  description: 'Event description'
+                },
+                location: {
+                  type: 'string',
+                  description: 'Event location'
+                },
+                room: {
+                  type: 'string',
+                  description: 'Room name or ID'
+                }
+              },
+              required: ['title', 'category_id', 'event_type']
+            }
+          },
+          {
+            name: 'book_room',
+            description: 'Book a room in Indico (requires write permissions)',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                room_id: {
+                  type: 'string',
+                  description: 'Room ID to book'
+                },
+                location: {
+                  type: 'string',
+                  description: 'Location (e.g., CERN)'
+                },
+                start_datetime: {
+                  type: 'string',
+                  description: 'Start date and time (ISO format: 2024-12-25T14:30:00)'
+                },
+                end_datetime: {
+                  type: 'string',
+                  description: 'End date and time (ISO format: 2024-12-25T16:30:00)'
+                },
+                reason: {
+                  type: 'string',
+                  description: 'Reason for booking'
+                },
+                username: {
+                  type: 'string',
+                  description: 'Username for the booking (required by API)'
+                }
+              },
+              required: ['room_id', 'location', 'start_datetime', 'end_datetime', 'reason', 'username']
+            }
+          },
+          {
+            name: 'get_reservations',
+            description: 'Get room reservations',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                location: {
+                  type: 'string',
+                  description: 'Location (e.g., CERN)'
+                },
+                from_date: {
+                  type: 'string',
+                  description: 'Start date (YYYY-MM-DD)'
+                },
+                to_date: {
+                  type: 'string',
+                  description: 'End date (YYYY-MM-DD)'
+                },
+                booked_for: {
+                  type: 'string',
+                  description: 'Username of person who made the booking'
+                },
+                room_id: {
+                  type: 'string',
+                  description: 'Specific room ID'
+                }
+              },
+              required: ['location']
+            }
+          },
+          {
+            name: 'download_attachment',
+            description: 'Download a file attachment from an event contribution using its download URL',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                download_url: {
+                  type: 'string',
+                  description: 'The download URL of the attachment (e.g., from event contribution folders)'
+                },
+                filename: {
+                  type: 'string',
+                  description: 'Optional custom filename for the downloaded file'
+                }
+              },
+              required: ['download_url']
             }
           }
         ]
@@ -276,6 +437,16 @@ class IndicoMcpServer {
             return await this.handleGetEventContributions(args);
           case 'get_files':
             return await this.handleGetFiles(args);
+          case 'download_attachment':
+            return await this.handleDownloadAttachment(args);
+          case 'search_rooms':
+            return await this.handleSearchRooms(args);
+          case 'create_event':
+            return await this.handleCreateEvent(args);
+          case 'book_room':
+            return await this.handleBookRoom(args);
+          case 'get_reservations':
+            return await this.handleGetReservations(args);
           default:
             throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
         }
@@ -479,24 +650,175 @@ class IndicoMcpServer {
       throw new McpError(ErrorCode.InvalidRequest, 'Server not configured. Use configure tool first.');
     }
 
-    const { event_id } = args;
+    const { event_id, download_files = false } = args;
 
     try {
-      const files = await this.api.getFiles(event_id);
+      const result = await this.api.getFiles(event_id, download_files);
+
+      let text = `Files for event ${event_id}:\n\n📊 Total files found: ${result.files.length}\n\n`;
+
+      if (result.files.length > 0) {
+        text += 'File Details:\n';
+        result.files.forEach((file, index) => {
+          text += `${index + 1}. ${file.filename}\n`;
+          text += `   Source: ${file.source}\n`;
+          text += `   Size: ${file.size}\n`;
+          text += `   Type: ${file.type}\n`;
+          if (file.api_path) {
+            text += `   API Path: ${file.api_path}\n`;
+          }
+          text += '\n';
+        });
+
+        if (download_files && result.downloads) {
+          text += `\n🔽 Download Results:\n`;
+          const successful = result.downloads.filter(d => d.success).length;
+          const failed = result.downloads.filter(d => !d.success).length;
+          
+          text += `✅ Successful: ${successful}, ❌ Failed: ${failed}\n\n`;
+          
+          result.downloads.forEach(download => {
+            if (download.success) {
+              text += `✅ Downloaded: ${download.filename}\n`;
+              text += `   Size: ${download.size} bytes\n`;
+              text += `   Type: ${download.contentType}\n`;
+              text += `   Saved to: ${download.filePath}\n`;
+              if (download.content && download.content.length < 500) {
+                text += `   Content preview:\n${download.content}\n`;
+              }
+            } else {
+              text += `❌ Failed: ${download.filename}\n`;
+              text += `   Error: ${download.error}\n`;
+            }
+            text += '\n';
+          });
+        } else if (!download_files) {
+          text += '\n💡 Set download_files=true to download the files.\n';
+        }
+      } else {
+        text += 'No files found for this event.\n';
+        text += 'This could mean:\n';
+        text += '- Event has no attached materials or contributions\n';
+        text += '- Files are in a different structure not yet supported\n';
+        text += '- You may not have permission to see the materials\n';
+      }
 
       return {
         content: [
           {
             type: 'text',
-            text: `Found ${files.length} files for event ${event_id}:\n\n${files.map((file: any, index: number) => 
-              `${index + 1}. ${file.name || file.filename || 'Unnamed file'}\n   Type: ${file.type || 'Unknown'}\n   Size: ${file.size || 'Unknown'}\n   URL: ${file.url || file.download_url || 'N/A'}`
-            ).join('\n\n')}`
+            text
           }
         ]
       };
     } catch (error) {
       throw new McpError(ErrorCode.InternalError, `Failed to get files: ${error}`);
     }
+  }
+
+  private async handleDownloadAttachment(args: any) {
+    if (!this.api) {
+      throw new McpError(ErrorCode.InvalidRequest, 'Server not configured. Use configure tool first.');
+    }
+
+    const { download_url, filename } = args;
+
+    try {
+      const result = await this.api.downloadSingleAttachment(download_url, filename);
+
+      if (result.success) {
+        let text = `✅ Downloaded single attachment:\n\n`;
+        text += `Filename: ${result.filename}\n`;
+        text += `Size: ${result.size} bytes\n`;
+        text += `Type: ${result.contentType}\n`;
+        text += `Downloaded from: ${download_url}\n`;
+        text += `Saved to: ${result.filePath}\n\n`;
+        
+        if (result.content) {
+          text += `Content preview:\n${result.content}\n`;
+        }
+
+        return {
+          content: [
+            {
+              type: 'text',
+              text
+            }
+          ]
+        };
+      } else {
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `❌ Error downloading attachment: ${result.error}\n\nPossible issues:\n- Invalid download URL\n- File is private and you don't have access\n- Network connectivity issues\n- Authentication problems`
+            }
+          ]
+        };
+      }
+    } catch (error) {
+      throw new McpError(ErrorCode.InternalError, `Failed to download attachment: ${error}`);
+    }
+  }
+
+  private async handleSearchRooms(args: any) {
+    if (!this.api) {
+      throw new McpError(ErrorCode.InvalidRequest, 'Server not configured. Use configure tool first.');
+    }
+
+    return {
+      content: [
+        {
+          type: 'text',
+          text: '❌ Room search not yet implemented in TypeScript version.\n\nUse Indico web interface to find room IDs, then use specific room API endpoints.\n\nThis feature requires additional API integration.'
+        }
+      ]
+    };
+  }
+
+  private async handleCreateEvent(args: any) {
+    if (!this.api) {
+      throw new McpError(ErrorCode.InvalidRequest, 'Server not configured. Use configure tool first.');
+    }
+
+    return {
+      content: [
+        {
+          type: 'text',
+          text: '❌ Event creation not yet implemented in TypeScript version.\n\nThis feature requires additional API integration and permissions.\n\nPlease use the Indico web interface to create events.'
+        }
+      ]
+    };
+  }
+
+  private async handleBookRoom(args: any) {
+    if (!this.api) {
+      throw new McpError(ErrorCode.InvalidRequest, 'Server not configured. Use configure tool first.');
+    }
+
+    return {
+      content: [
+        {
+          type: 'text',
+          text: '❌ Room booking not yet implemented in TypeScript version.\n\nThis feature requires additional API integration and proper authentication setup.\n\nPlease use the Indico web interface for room bookings.'
+        }
+      ]
+    };
+  }
+
+  private async handleGetReservations(args: any) {
+    if (!this.api) {
+      throw new McpError(ErrorCode.InvalidRequest, 'Server not configured. Use configure tool first.');
+    }
+
+    return {
+      content: [
+        {
+          type: 'text',
+          text: '❌ Reservation listing not yet implemented in TypeScript version.\n\nThis feature requires additional API integration.\n\nPlease use the Indico web interface to view reservations.'
+        }
+      ]
+    };
   }
 
   private getHelpText(): string {
@@ -526,7 +848,8 @@ configure {
 - **get_event_details**: Get detailed event information
 - **search_categories**: Search event categories
 - **get_event_contributions**: Get event contributions
-- **get_files**: Get event files and attachments
+- **get_files**: Get event files and optionally download them
+- **download_attachment**: Download a specific file using its URL
 
 ## Authentication
 

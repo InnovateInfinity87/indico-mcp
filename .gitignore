@@ -12,3 +12,6 @@ CLAUDE*
 .claude/
 downloads/
 node_modules/
+
+# Configuration files with tokens
+mcp.json
