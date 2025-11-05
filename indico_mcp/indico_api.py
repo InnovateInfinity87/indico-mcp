@@ -394,72 +394,176 @@ class IndicoClient:
     async def search_events_by_term(
         self, search_term: str, limit: int = 50
     ) -> list[types.TextContent]:
-        """Search for events by keyword/term across all categories"""
-        # Use the proper Indico event search API endpoint: /export/event/search/TERM.json
-        params = {"pretty": "yes"}
-        if limit:
-            params["limit"] = str(limit)
-
+        """Search for content by keyword/term using comprehensive Indico search API"""
         try:
             # URL-encode the search term to handle special characters
             encoded_term = quote(search_term)
-            result = await self.api.get(
-                f"/export/event/search/{encoded_term}.json", params
-            )
-
-            events = result.get("results", [])
-            count = result.get("count", len(events))
-
-            response = f"Found {count} events matching '{search_term}':\n\n"
-
-            if count == 0:
-                response += "No events found. Try:\n"
+            
+            # Define all search types to query
+            search_types = [
+                ("category", "Categories"),
+                ("event", "Events"), 
+                ("contribution", "Contributions"),
+                ("subcontribution", "Subcontributions"),
+                ("attachment", "Attachments"),
+                ("event_note", "Event Notes")
+            ]
+            
+            all_results = {}
+            total_found = 0
+            
+            # Search across all content types
+            for search_type, display_name in search_types:
+                try:
+                    params = {"q": search_term, "type": search_type}
+                    if limit:
+                        params["limit"] = str(limit)
+                    
+                    # Use the new search API endpoint
+                    result = await self.api.get(f"/search/api/search", params)
+                    
+                    # Handle both direct results and nested results format
+                    if isinstance(result, dict):
+                        results = result.get("results", result.get("hits", []))
+                    else:
+                        results = result if isinstance(result, list) else []
+                    
+                    if results:
+                        all_results[search_type] = {
+                            "display_name": display_name,
+                            "results": results[:limit] if limit else results,
+                            "count": len(results)
+                        }
+                        total_found += len(results)
+                        
+                except Exception as e:
+                    # Continue with other search types if one fails
+                    print(f"Warning: {search_type} search failed: {e}")
+                    continue
+            
+            # Build comprehensive response
+            response = f"Comprehensive search results for '{search_term}':\n"
+            response += f"Total items found across all content types: {total_found}\n\n"
+            
+            if total_found == 0:
+                response += "No results found. Try:\n"
                 response += "- Using more general search terms\n"
-                response += (
-                    "- Searching in specific categories with search_events\n"
-                )
-                response += "- Checking if the term exists in event titles or descriptions\n"
+                response += "- Checking spelling and trying synonyms\n"
+                response += "- Searching in specific categories with search_events\n"
+                response += "- Using broader keywords\n"
                 return [types.TextContent(type="text", text=response)]
-
-            # Display events (limit to first 10 for readability)
-            display_events = events[:10]
-            for event in display_events:
-                event_id = event.get("id", "N/A")
-                title = event.get("title", "No title")
-                start_date = event.get("startDate", {})
-                location = event.get("location", "No location")
-                url = event.get("url", "")
-
-                # Handle different date formats
-                if isinstance(start_date, dict):
-                    date_str = f"{start_date.get('date', 'N/A')} {start_date.get('time', '')}".strip()
-                else:
-                    date_str = str(start_date) if start_date else "N/A"
-
-                response += f"• {title} (ID: {event_id})\n"
-                response += f"  Date: {date_str}, Location: {location}\n"
-                if url:
-                    response += f"  URL: {url}\n"
+            
+            # Display results by category
+            for search_type, data in all_results.items():
+                display_name = data["display_name"]
+                results = data["results"]
+                count = data["count"]
+                
+                response += f"📋 {display_name} ({count} found):\n"
+                
+                # Display first few results of each type
+                display_limit = min(5, len(results))
+                for i, result in enumerate(results[:display_limit], 1):
+                    response += self._format_search_result(result, search_type, i)
+                
+                if count > display_limit:
+                    response += f"   ... and {count - display_limit} more {display_name.lower()}\n"
                 response += "\n"
-
-            if count > 10:
-                response += f"... and {count - 10} more events\n"
-
+            
+            # Add helpful suggestions for next steps
+            response += "💡 Next steps:\n"
+            response += "- Use get_event_details(event_id) for detailed event information\n"
+            response += "- Use get_event_contributions(event_id) to see event contributions\n"
+            response += "- Use get_files(event_id) to download event materials\n"
+            
             return [types.TextContent(type="text", text=response)]
-
+            
         except Exception as e:
             return [
                 types.TextContent(
                     type="text",
-                    text=f"❌ Error searching events: {str(e)}\n\n"
+                    text=f"❌ Error searching content: {str(e)}\n\n"
                     "Possible issues:\n"
                     "- Search API endpoint may not be available on this Indico instance\n"
-                    "- Insufficient permissions to search events\n"
+                    "- Insufficient permissions to search content\n"
                     "- Search term may contain invalid characters\n"
+                    "- Network connectivity issues\n"
                     "- Try searching within specific categories using search_events\n"
                     "- Consider using get_event_details if you know the event ID",
                 )
             ]
+    
+    def _format_search_result(self, result: dict, search_type: str, index: int) -> str:
+        """Format a single search result based on its type"""
+        formatted = f"   {index}. "
+        
+        if search_type == "event":
+            title = result.get("title", "No title")
+            event_id = result.get("id", result.get("event_id", "N/A"))
+            date = result.get("start_date", result.get("startDate", "N/A"))
+            location = result.get("location", "N/A")
+            
+            formatted += f"{title} (ID: {event_id})\n"
+            formatted += f"      Date: {date}, Location: {location}\n"
+            if result.get("url"):
+                formatted += f"      URL: {result['url']}\n"
+                
+        elif search_type == "category":
+            title = result.get("title", result.get("name", "No title"))
+            cat_id = result.get("id", result.get("category_id", "N/A"))
+            
+            formatted += f"{title} (ID: {cat_id})\n"
+            if result.get("description"):
+                desc = result["description"][:100] + "..." if len(result["description"]) > 100 else result["description"]
+                formatted += f"      Description: {desc}\n"
+                
+        elif search_type in ["contribution", "subcontribution"]:
+            title = result.get("title", "No title")
+            contrib_id = result.get("id", "N/A")
+            event_title = result.get("event_title", result.get("event", {}).get("title", ""))
+            
+            formatted += f"{title} (ID: {contrib_id})\n"
+            if event_title:
+                formatted += f"      Event: {event_title}\n"
+            if result.get("speakers"):
+                speakers = [s.get("name", f"{s.get('first_name', '')} {s.get('last_name', '')}").strip() 
+                          for s in result["speakers"][:2]]
+                speakers_str = ", ".join(filter(None, speakers))
+                if speakers_str:
+                    formatted += f"      Speakers: {speakers_str}\n"
+                    
+        elif search_type == "attachment":
+            filename = result.get("filename", result.get("title", "No filename"))
+            file_id = result.get("id", "N/A")
+            event_title = result.get("event_title", "")
+            
+            formatted += f"{filename} (ID: {file_id})\n"
+            if event_title:
+                formatted += f"      Event: {event_title}\n"
+            if result.get("content_type"):
+                formatted += f"      Type: {result['content_type']}\n"
+                
+        elif search_type == "event_note":
+            title = result.get("title", "Note")
+            note_id = result.get("id", "N/A")
+            event_title = result.get("event_title", "")
+            
+            formatted += f"{title} (ID: {note_id})\n"
+            if event_title:
+                formatted += f"      Event: {event_title}\n"
+            if result.get("html"):
+                content = result["html"][:100] + "..." if len(result["html"]) > 100 else result["html"]
+                # Strip HTML tags for display
+                import re
+                clean_content = re.sub(r'<[^>]+>', '', content)
+                formatted += f"      Content: {clean_content}\n"
+        else:
+            # Generic formatting for unknown types
+            title = result.get("title", result.get("name", "Unknown"))
+            item_id = result.get("id", "N/A")
+            formatted += f"{title} (ID: {item_id})\n"
+        
+        return formatted
 
 
     async def get_event_details(

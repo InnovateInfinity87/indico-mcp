@@ -176,21 +176,17 @@ class IndicoMcpServer {
           },
           {
             name: 'search_events_by_term',
-            description: 'Search for events by keyword/term across all categories',
+            description: 'Comprehensive search across all Indico content types by keyword/term - searches categories, events, contributions, subcontributions, attachments, and event notes',
             inputSchema: {
               type: 'object',
               properties: {
                 search_term: {
                   type: 'string',
-                  description: 'Search term to look for in event titles and descriptions'
-                },
-                category_id: {
-                  type: 'string',
-                  description: 'Category ID to search in (default: 0 for all categories)'
+                  description: 'Search term to find content across all types (e.g., \'physics\', \'conference\', \'velotti test\')'
                 },
                 limit: {
                   type: 'number',
-                  description: 'Maximum number of events to return'
+                  description: 'Maximum number of results per content type (default: 50)'
                 }
               },
               required: ['search_term']
@@ -541,23 +537,83 @@ class IndicoMcpServer {
       throw new McpError(ErrorCode.InvalidRequest, 'Server not configured. Use configure tool first.');
     }
 
-    const { search_term, category_id, limit } = args;
+    const { search_term, limit = 50 } = args;
 
     try {
-      const result = await this.api.searchEventsByTerm(search_term, category_id, limit);
+      const searchResult = await this.api.searchEventsByTerm(search_term, limit);
+
+      let text = `Comprehensive search results for '${search_term}':\n`;
+      text += `Total items found across all content types: ${searchResult.total}\n\n`;
+
+      if (searchResult.total === 0) {
+        text += 'No results found. Try:\n';
+        text += '- Using more general search terms\n';
+        text += '- Checking spelling and trying synonyms\n';
+        text += '- Searching in specific categories with search_events\n';
+        text += '- Using broader keywords\n';
+
+        return {
+          content: [
+            {
+              type: 'text',
+              text
+            }
+          ]
+        };
+      }
+
+      // Display results by category
+      for (const [searchType, data] of Object.entries(searchResult.results)) {
+        const displayName = data.display_name;
+        const results = data.results;
+        const count = data.count;
+
+        text += `📋 ${displayName} (${count} found):\n`;
+
+        // Display first few results of each type
+        const displayLimit = Math.min(5, results.length);
+        for (let i = 0; i < displayLimit; i++) {
+          // Use the formatSearchResult method from the API class
+          const formatted = (this.api as any).formatSearchResult(results[i], searchType, i + 1);
+          text += formatted;
+        }
+
+        if (count > displayLimit) {
+          text += `   ... and ${count - displayLimit} more ${displayName.toLowerCase()}\n`;
+        }
+        text += '\n';
+      }
+
+      // Add helpful suggestions for next steps
+      text += '💡 Next steps:\n';
+      text += '- Use get_event_details(event_id) for detailed event information\n';
+      text += '- Use get_event_contributions(event_id) to see event contributions\n';
+      text += '- Use get_files(event_id) to download event materials\n';
 
       return {
         content: [
           {
             type: 'text',
-            text: `Found ${result.events.length} events matching "${search_term}":\n\n${result.events.map(event => 
-              `• ${event.title} (ID: ${event.id})\n  Date: ${event.startDate}${event.endDate !== event.startDate ? ` - ${event.endDate}` : ''}\n  ${event.description ? `Description: ${event.description.substring(0, 100)}${event.description.length > 100 ? '...' : ''}\n` : ''}  URL: ${event.url || 'N/A'}`
-            ).join('\n\n')}`
+            text
           }
         ]
       };
     } catch (error) {
-      throw new McpError(ErrorCode.InternalError, `Failed to search events by term: ${error}`);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `❌ Error searching content: ${error}\n\n` +
+                  'Possible issues:\n' +
+                  '- Search API endpoint may not be available on this Indico instance\n' +
+                  '- Insufficient permissions to search content\n' +
+                  '- Search term may contain invalid characters\n' +
+                  '- Network connectivity issues\n' +
+                  '- Try searching within specific categories using search_events\n' +
+                  '- Consider using get_event_details if you know the event ID'
+          }
+        ]
+      };
     }
   }
 

@@ -80,7 +80,7 @@ This server provides tools to interact with Indico event management system using
 
 Available Tools:
 - search_events: Search for events in categories
-- search_events_by_term: Search for events by keyword/term across all categories
+- search_events_by_term: Comprehensive search across all content types (categories, events, contributions, subcontributions, attachments, event notes)
 - search_rooms: Search for available rooms
 - get_event_details: Get detailed information about a specific event
 - get_event_contributions: Get contributions for a specific event
@@ -113,7 +113,7 @@ can use modern Bearer tokens. Use an API key if you need room booking functional
 
 Examples:
 - Search events: search_events({"category_id": "4648", "from_date": "2024-01-01"})
-- Search events by term: search_events_by_term({"search_term": "physics"})
+- Comprehensive search: search_events_by_term({"search_term": "velotti test"})
 - Get event details: get_event_details({"event_id": "137346", "include_contributions": true})
 - Get event contributions: get_event_contributions({"event_id": "137346", "limit": 10})
 - Get contributions with subcontributions: get_event_contributions({"event_id": "137346", "include_subcontributions": true})
@@ -210,17 +210,17 @@ async def handle_list_tools() -> list[Tool]:
         ),
         Tool(
             name="search_events_by_term",
-            description="Search for events by keyword/term across all categories",
+            description="Comprehensive search across all Indico content types by keyword/term - searches categories, events, contributions, subcontributions, attachments, and event notes",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "search_term": {
                         "type": "string",
-                        "description": "Search term to find events (e.g., 'physics', 'conference')",
+                        "description": "Search term to find content across all types (e.g., 'physics', 'conference', 'velotti test')",
                     },
                     "limit": {
                         "type": "integer",
-                        "description": "Maximum number of results (default: 50)",
+                        "description": "Maximum number of results per content type (default: 50)",
                     },
                 },
                 "required": ["search_term"],

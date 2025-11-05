@@ -293,205 +293,154 @@ export class IndicoAPI {
 
   async searchEventsByTerm(
     searchTerm: string,
-    categoryId = '0',
-    limit = 50,
-    offset = 0
-  ): Promise<SearchEventsResult> {
+    limit = 50
+  ): Promise<{
+    results: Record<string, { display_name: string; results: any[]; count: number }>;
+    total: number;
+  }> {
     try {
-      // Use the proper Indico event search API endpoint: /export/event/search/TERM.json
-      const params: Record<string, any> = {
-        pretty: 'yes'
-      };
-      
-      if (limit) {
-        params.limit = limit.toString();
-      }
-      if (offset) {
-        params.offset = offset.toString();
-      }
+      // Define all search types to query - using comprehensive Indico search API
+      const searchTypes = [
+        { type: 'category', displayName: 'Categories' },
+        { type: 'event', displayName: 'Events' },
+        { type: 'contribution', displayName: 'Contributions' },
+        { type: 'subcontribution', displayName: 'Subcontributions' },
+        { type: 'attachment', displayName: 'Attachments' },
+        { type: 'event_note', displayName: 'Event Notes' }
+      ];
 
-      const encodedTerm = encodeURIComponent(searchTerm);
-      const data = await this.get(`/export/event/search/${encodedTerm}.json`, params);
-      
-      if (!data || !data.results) {
-        return { events: [], total: 0, hasMore: false };
-      }
+      const allResults: Record<string, { display_name: string; results: any[]; count: number }> = {};
+      let totalFound = 0;
 
-      const events = Array.isArray(data.results) ? data.results : [data.results];
-      const processedEvents = events
-        .filter((event: any) => event && typeof event === 'object')
-        .map((event: any) => this.processEventData(event));
-
-      return {
-        events: processedEvents,
-        total: data.count || processedEvents.length,
-        hasMore: false
-      };
-    } catch (error) {
-      console.error('Error searching events by term:', error);
-      // Fallback: try with stage-based search
-      try {
-        const titleResults = await this.searchEventTitles(searchTerm, limit, offset);
-        const speakerResults = await this.searchEventSpeakers(searchTerm, categoryId, Math.min(limit, 20));
-        const combinedEvents = this.combineSearchResults(titleResults.events, speakerResults.events);
-        const sortedEvents = this.sortSearchResults(combinedEvents, searchTerm);
-        const finalEvents = sortedEvents.slice(offset, offset + limit);
-        
-        return {
-          events: finalEvents,
-          total: combinedEvents.length,
-          hasMore: offset + finalEvents.length < combinedEvents.length
-        };
-      } catch (fallbackError) {
-        console.error('Fallback search also failed:', fallbackError);
-        return { events: [], total: 0, hasMore: false };
-      }
-    }
-  }
-
-  private async searchEventTitles(
-    searchTerm: string,
-    limit = 50,
-    offset = 0
-  ): Promise<SearchEventsResult> {
-    const params: Record<string, any> = {
-      pretty: 'yes'
-    };
-    
-    if (limit) {
-      params.limit = limit.toString();
-    }
-    if (offset) {
-      params.offset = offset.toString();
-    }
-
-    try {
-      const encodedTerm = encodeURIComponent(searchTerm);
-      const data = await this.get(`/export/event/search/${encodedTerm}.json`, params);
-      
-      if (!data || !data.results) {
-        return { events: [], total: 0, hasMore: false };
-      }
-
-      const events = Array.isArray(data.results) ? data.results : [data.results];
-      const processedEvents = events
-        .filter((event: any) => event && typeof event === 'object')
-        .map((event: any) => this.processEventData(event));
-
-      return {
-        events: processedEvents,
-        total: data.count || processedEvents.length,
-        hasMore: false
-      };
-    } catch (error) {
-      console.error('Error searching event titles:', error);
-      return { events: [], total: 0, hasMore: false };
-    }
-  }
-
-  private async searchEventSpeakers(
-    searchTerm: string,
-    categoryId = '0',
-    sampleSize = 20
-  ): Promise<SearchEventsResult> {
-    try {
-      // Get recent events to search through
-      const recentEvents = await this.searchEvents({ categoryId, limit: sampleSize });
-      const matchingEvents: EventDetails[] = [];
-      
-      const search = searchTerm.toLowerCase();
-      
-      for (const event of recentEvents.events) {
+      // Search across all content types
+      for (const { type, displayName } of searchTypes) {
         try {
-          // Get detailed event data with contributions
-          const data = await this.get(`/export/event/${event.id}.json`, { detail: 'contributions' });
-          const eventData = Array.isArray(data.results) ? data.results[0] : data.results;
-          
-          if (!eventData || !eventData.contributions) continue;
-          
-          // Search through contributions and speakers
-          let foundMatch = false;
-          for (const contribution of Object.values(eventData.contributions)) {
-            const contrib = contribution as any;
-            
-            // Check contribution title
-            if (contrib.title?.toLowerCase().includes(search)) {
-              foundMatch = true;
-              break;
-            }
-            
-            // Check speakers
-            if (contrib.speakers && Array.isArray(contrib.speakers)) {
-              for (const speaker of contrib.speakers) {
-                const firstName = speaker.first_name?.toLowerCase() || '';
-                const lastName = speaker.last_name?.toLowerCase() || '';
-                const fullName = speaker.fullName?.toLowerCase() || '';
-                const affiliation = speaker.affiliation?.toLowerCase() || '';
-                
-                if (firstName.includes(search) || 
-                    lastName.includes(search) || 
-                    fullName.includes(search) ||
-                    affiliation.includes(search)) {
-                  foundMatch = true;
-                  break;
-                }
-              }
-            }
-            
-            if (foundMatch) break;
+          const params: Record<string, any> = {
+            q: searchTerm,
+            type: type
+          };
+
+          if (limit) {
+            params.limit = limit.toString();
           }
-          
-          if (foundMatch) {
-            matchingEvents.push(this.processEventData(eventData));
+
+          // Use the new search API endpoint
+          const result = await this.get('/search/api/search', params);
+
+          // Handle both direct results and nested results format
+          let results: any[] = [];
+          if (typeof result === 'object' && result !== null) {
+            results = result.results || result.hits || [];
+          } else if (Array.isArray(result)) {
+            results = result;
+          }
+
+          if (results.length > 0) {
+            allResults[type] = {
+              display_name: displayName,
+              results: results.slice(0, limit),
+              count: results.length
+            };
+            totalFound += results.length;
           }
         } catch (error) {
-          // Skip events that can't be fetched
+          // Continue with other search types if one fails
+          console.warn(`Warning: ${type} search failed:`, error);
           continue;
         }
       }
-      
+
       return {
-        events: matchingEvents,
-        total: matchingEvents.length,
-        hasMore: false
+        results: allResults,
+        total: totalFound
       };
     } catch (error) {
-      console.error('Error searching event speakers:', error);
-      return { events: [], total: 0, hasMore: false };
+      console.error('Error searching by term:', error);
+      throw error;
     }
   }
 
-  private combineSearchResults(titleResults: EventDetails[], speakerResults: EventDetails[]): EventDetails[] {
-    const eventMap = new Map<string, EventDetails>();
-    
-    // Add title results first (higher priority)
-    for (const event of titleResults) {
-      eventMap.set(event.id, { ...event, matchType: 'title' as any });
-    }
-    
-    // Add speaker results, avoiding duplicates
-    for (const event of speakerResults) {
-      if (!eventMap.has(event.id)) {
-        eventMap.set(event.id, { ...event, matchType: 'speaker' as any });
-      }
-    }
-    
-    return Array.from(eventMap.values());
-  }
+  formatSearchResult(result: any, searchType: string, index: number): string {
+    let formatted = `   ${index}. `;
 
-  private sortSearchResults(events: EventDetails[], searchTerm: string): EventDetails[] {
-    return events.sort((a, b) => {
-      // Title matches come first
-      const aMatchType = (a as any).matchType || 'title';
-      const bMatchType = (b as any).matchType || 'title';
-      
-      if (aMatchType !== bMatchType) {
-        return aMatchType === 'title' ? -1 : 1;
+    if (searchType === 'event') {
+      const title = result.title || 'No title';
+      const eventId = result.id || result.event_id || 'N/A';
+      const date = result.start_date || result.startDate || 'N/A';
+      const location = result.location || 'N/A';
+
+      formatted += `${title} (ID: ${eventId})\n`;
+      formatted += `      Date: ${date}, Location: ${location}\n`;
+      if (result.url) {
+        formatted += `      URL: ${result.url}\n`;
       }
-      
-      // Then by date (newer first)
-      return new Date(b.startDate).getTime() - new Date(a.startDate).getTime();
-    });
+    } else if (searchType === 'category') {
+      const title = result.title || result.name || 'No title';
+      const catId = result.id || result.category_id || 'N/A';
+
+      formatted += `${title} (ID: ${catId})\n`;
+      if (result.description) {
+        const desc = result.description.length > 100
+          ? result.description.substring(0, 100) + '...'
+          : result.description;
+        formatted += `      Description: ${desc}\n`;
+      }
+    } else if (searchType === 'contribution' || searchType === 'subcontribution') {
+      const title = result.title || 'No title';
+      const contribId = result.id || 'N/A';
+      const eventTitle = result.event_title || result.event?.title || '';
+
+      formatted += `${title} (ID: ${contribId})\n`;
+      if (eventTitle) {
+        formatted += `      Event: ${eventTitle}\n`;
+      }
+      if (result.speakers && Array.isArray(result.speakers)) {
+        const speakers = result.speakers.slice(0, 2).map((s: any) => {
+          const name = s.name || `${s.first_name || ''} ${s.last_name || ''}`.trim();
+          return name;
+        }).filter((n: string) => n);
+
+        if (speakers.length > 0) {
+          formatted += `      Speakers: ${speakers.join(', ')}\n`;
+        }
+      }
+    } else if (searchType === 'attachment') {
+      const filename = result.filename || result.title || 'No filename';
+      const fileId = result.id || 'N/A';
+      const eventTitle = result.event_title || '';
+
+      formatted += `${filename} (ID: ${fileId})\n`;
+      if (eventTitle) {
+        formatted += `      Event: ${eventTitle}\n`;
+      }
+      if (result.content_type) {
+        formatted += `      Type: ${result.content_type}\n`;
+      }
+    } else if (searchType === 'event_note') {
+      const title = result.title || 'Note';
+      const noteId = result.id || 'N/A';
+      const eventTitle = result.event_title || '';
+
+      formatted += `${title} (ID: ${noteId})\n`;
+      if (eventTitle) {
+        formatted += `      Event: ${eventTitle}\n`;
+      }
+      if (result.html) {
+        let content = result.html.length > 100
+          ? result.html.substring(0, 100) + '...'
+          : result.html;
+        // Strip HTML tags for display
+        content = content.replace(/<[^>]+>/g, '');
+        formatted += `      Content: ${content}\n`;
+      }
+    } else {
+      // Generic formatting for unknown types
+      const title = result.title || result.name || 'Unknown';
+      const itemId = result.id || 'N/A';
+      formatted += `${title} (ID: ${itemId})\n`;
+    }
+
+    return formatted;
   }
 
   async getEventDetails(eventId: string): Promise<EventDetails | null> {
