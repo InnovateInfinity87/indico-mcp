@@ -15,3 +15,5 @@ node_modules/
 
 # Configuration files with tokens
 mcp.json
+.mypy_cache/
+.npm/
