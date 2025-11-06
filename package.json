@@ -1,6 +1,6 @@
 {
   "name": "indico-mcp-server",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Indico MCP Server - Model Context Protocol server for Indico event management system",
   "main": "dist/index.js",
   "bin": {

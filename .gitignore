@@ -17,3 +17,9 @@ node_modules/
 mcp.json
 .mypy_cache/
 .npm/
+
+# Analysis and internal documentation
+AUTHENTICATION_ANALYSIS.md
+CLEANUP_SUMMARY.md
+DEPLOYMENT.md
+CLAUDE.md
