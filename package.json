@@ -26,11 +26,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://gitlab.cern.ch/epa-wp8-automate-equipment/project-astra/indico-mcp.git"
+    "url": "https://github.com/InnovateInfinity87/indico-mcp.git"
   },
-  "homepage": "https://gitlab.cern.ch/epa-wp8-automate-equipment/project-astra/indico-mcp#readme",
+  "homepage": "https://github.com/InnovateInfinity87/indico-mcp#readme",
   "bugs": {
-    "url": "https://gitlab.cern.ch/epa-wp8-automate-equipment/project-astra/indico-mcp/-/issues"
+    "url": "https://github.com/InnovateInfinity87/indico-mcp/issues"
   },
   "engines": {
     "node": ">=18.0.0"
