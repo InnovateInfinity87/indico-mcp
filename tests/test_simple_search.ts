@@ -2,7 +2,7 @@
 /**
  * Simple test to verify TypeScript search implementation
  */
-import { IndicoAPI } from './src/indicoApi';
+import { IndicoAPI } from '../src/indicoApi';
 
 async function testSearch() {
   // Use public Indico instance

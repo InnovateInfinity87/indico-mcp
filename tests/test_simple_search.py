@@ -6,15 +6,15 @@ import asyncio
 import sys
 import os
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'indico_mcp'))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-from indico_api import IndicoAPI, IndicoClient
+from indico_mcp.indico_api import IndicoAPI, IndicoClient
 
 async def test_search():
     # Use public Indico instance
     base_url = "https://indico.cern.ch"
 
-    # Create API client (no auth needed for public searches)
+    # Create API and client (no auth needed for public searches)
     api = IndicoAPI(base_url)
     client = IndicoClient(api)
 
@@ -24,7 +24,9 @@ async def test_search():
 
     try:
         result = await client.search_events_by_term(search_term, limit=10)
-        print(result[0].text)
+        print(f"Found {len(result)} items")
+        if result:
+            print(f"\nFirst result: {result[0]}")
         print("\n✅ Python search completed successfully")
     except Exception as e:
         print(f"❌ Error: {e}")

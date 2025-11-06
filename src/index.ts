@@ -15,8 +15,6 @@ import { IndicoAPI } from './indicoApi.js';
 interface ServerConfig {
   baseUrl: string;
   bearerToken?: string;
-  apiKey?: string;
-  apiSecret?: string;
 }
 
 class IndicoMcpServer {
@@ -38,17 +36,13 @@ class IndicoMcpServer {
   private initializeFromEnvironment() {
     const baseUrl = process.env.INDICO_BASE_URL;
     const bearerToken = process.env.BEARER_TOKEN || process.env.INDICO_BEARER_TOKEN;
-    const apiKey = process.env.API_KEY || process.env.INDICO_API_KEY;
-    const apiSecret = process.env.API_SECRET || process.env.INDICO_API_SECRET;
 
     if (baseUrl) {
       this.config = {
         baseUrl,
-        bearerToken,
-        apiKey,
-        apiSecret
+        bearerToken
       };
-      
+
       this.api = new IndicoAPI(this.config);
       console.error(`✅ Auto-configured from environment: ${baseUrl}`);
     }
@@ -96,9 +90,7 @@ class IndicoMcpServer {
               text: JSON.stringify({
                 configured: this.config !== null,
                 baseUrl: this.config?.baseUrl || null,
-                hasBearerToken: !!this.config?.bearerToken,
-                hasApiKey: !!this.config?.apiKey,
-                hasApiSecret: !!this.config?.apiSecret
+                hasBearerToken: !!this.config?.bearerToken
               }, null, 2)
             }
           ]
@@ -113,7 +105,7 @@ class IndicoMcpServer {
         tools: [
           {
             name: 'configure',
-            description: 'Configure Indico server connection with Bearer token, API key, and API secret',
+            description: 'Configure Indico server connection with Bearer token authentication',
             inputSchema: {
               type: 'object',
               properties: {
@@ -124,14 +116,6 @@ class IndicoMcpServer {
                 bearer_token: {
                   type: 'string',
                   description: 'Bearer token (starts with \'indp_\') for API authentication'
-                },
-                api_key: {
-                  type: 'string',
-                  description: 'API key for token+secret authentication and file downloads'
-                },
-                api_secret: {
-                  type: 'string',
-                  description: 'API secret paired with api_key'
                 }
               },
               required: ['base_url']
@@ -456,7 +440,7 @@ class IndicoMcpServer {
   }
 
   private async handleConfigure(args: any) {
-    const { base_url, bearer_token, api_key, api_secret } = args;
+    const { base_url, bearer_token } = args;
 
     if (!base_url) {
       throw new McpError(ErrorCode.InvalidParams, 'base_url is required');
@@ -464,9 +448,7 @@ class IndicoMcpServer {
 
     this.config = {
       baseUrl: base_url,
-      bearerToken: bearer_token,
-      apiKey: api_key,
-      apiSecret: api_secret
+      bearerToken: bearer_token
     };
 
     this.api = new IndicoAPI(this.config);
@@ -475,7 +457,7 @@ class IndicoMcpServer {
       content: [
         {
           type: 'text',
-          text: `✅ Indico MCP server configured successfully!\n\nBase URL: ${base_url}\nBearer Token: ${bearer_token ? '✅ Provided' : '❌ Not provided'}\nAPI Key: ${api_key ? '✅ Provided' : '❌ Not provided'}\nAPI Secret: ${api_secret ? '✅ Provided' : '❌ Not provided'}`
+          text: `✅ Indico MCP server configured successfully!\n\nBase URL: ${base_url}\nBearer Token: ${bearer_token ? '✅ Provided' : '❌ Not provided (public access only)'}`
         }
       ]
     };

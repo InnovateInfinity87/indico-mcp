@@ -29,46 +29,32 @@ import time
 
 
 class IndicoAPI:
-    """Helper class for making authenticated requests to Indico API with dual authentication support
+    """Helper class for making authenticated requests to Indico API
 
-    Supports both Bearer token authentication (for most APIs) and token+secret authentication
-    (for file downloads and legacy APIs).
+    Uses modern Bearer token authentication for all API operations.
 
     Parameters:
         base_url: Base URL of the Indico instance (e.g., "https://indico.cern.ch")
-        bearer_token: Modern Bearer token for API authentication (optional)
-        api_key: Legacy API key for token+secret authentication (optional)
-        api_secret: Secret key paired with api_key (optional)
+        bearer_token: Bearer token for API authentication (optional for public data)
 
     Usage:
-        # For modern APIs only (event data, search, etc.)
+        # For authenticated access
         api = IndicoAPI("https://indico.cern.ch", bearer_token="indp_...")
 
-        # For file downloads (requires both API key and secret)
-        api = IndicoAPI("https://indico.cern.ch", api_key="12345...", api_secret="secret...")
-
-        # For full functionality (recommended)
-        api = IndicoAPI("https://indico.cern.ch",
-                       bearer_token="indp_...",
-                       api_key="12345...",
-                       api_secret="secret...")
+        # For public data only (no authentication)
+        api = IndicoAPI("https://indico.cern.ch")
     """
 
     def __init__(
         self,
         base_url: str,
         bearer_token: Optional[str] = None,
-        api_key: Optional[str] = None,
-        api_secret: Optional[str] = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.bearer_token = bearer_token
-        self.api_key = api_key
-        self.api_secret = api_secret
         self.client = httpx.AsyncClient(timeout=30.0)
 
-        # Set up Bearer token headers - we'll use these by default when available
-        # and switch to token+secret when explicitly needed (like for file downloads)
+        # Set up Bearer token headers
         if bearer_token:
             self.headers = {
                 "Authorization": f"Bearer {bearer_token}",
@@ -76,79 +62,31 @@ class IndicoAPI:
                 "User-Agent": "Indico-MCP-Server/1.0",
             }
         else:
-            # Fallback headers without Bearer token
+            # Fallback headers without authentication (for public data)
             self.headers = {
                 "Content-Type": "application/json",
                 "User-Agent": "Indico-MCP-Server/1.0",
             }
 
-    def _build_indico_request(
-        self,
-        path: str,
-        params: Dict[str, Any],
-        only_public: bool = False,
-        persistent: bool = False,
-    ) -> str:
-        """Build Indico API request URL with proper HMAC signature for API key + secret authentication"""
-        items = list(params.items()) if params else []
-
-        if self.api_key:
-            items.append(("apikey", self.api_key))
-        if only_public:
-            items.append(("onlypublic", "yes"))
-        if self.api_secret:
-            if not persistent:
-                items.append(("timestamp", str(int(time.time()))))
-            items = sorted(items, key=lambda x: x[0].lower())
-            url = "%s?%s" % (path, urlencode(items))
-            signature = hmac.new(
-                self.api_secret.encode("utf-8"),
-                url.encode("utf-8"),
-                hashlib.sha1,
-            ).hexdigest()
-            items.append(("signature", signature))
-
-        if not items:
-            return path
-        return "%s?%s" % (path, urlencode(items))
 
     async def get(
         self,
         path: str,
         params: Optional[Dict[str, Any]] = None,
         only_public: bool = False,
-        force_token_secret: bool = False,
     ) -> Dict[str, Any]:
         """Make GET request to Indico API"""
         url_params = params.copy() if params else {}
 
-        # Choose authentication method
-        use_token_secret = force_token_secret or (
-            self.api_secret and not self.bearer_token
-        )
+        if only_public:
+            url_params["onlypublic"] = "yes"
 
-        if use_token_secret and self.api_secret and self.api_key:
-            # Use HMAC signature authentication for API key + secret
-            full_url = self._build_indico_request(
-                path, url_params, only_public
-            )
-            url = f"{self.base_url}{full_url}"
-            headers = {
-                "Content-Type": "application/json",
-                "User-Agent": "Indico-MCP-Server/1.0",
-            }
-        else:
-            # Use Bearer token authentication
-            if only_public:
-                url_params["onlypublic"] = "yes"
-
-            url = f"{self.base_url}{path}"
-            if url_params:
-                url += f"?{urlencode(url_params)}"
-            headers = self.headers.copy()
+        url = f"{self.base_url}{path}"
+        if url_params:
+            url += f"?{urlencode(url_params)}"
 
         try:
-            response = await self.client.get(url, headers=headers)
+            response = await self.client.get(url, headers=self.headers)
             response.raise_for_status()
             return response.json()
         except httpx.HTTPError as e:
@@ -161,37 +99,19 @@ class IndicoAPI:
         path: str,
         params: Optional[Dict[str, Any]] = None,
         only_public: bool = False,
-        force_token_secret: bool = False,
     ) -> httpx.Response:
-        """Make GET request to Indico API for binary content"""
+        """Make GET request to Indico API for binary content (files, attachments)"""
         url_params = params.copy() if params else {}
 
-        # Choose authentication method
-        use_token_secret = force_token_secret or (
-            self.api_secret and not self.bearer_token
-        )
+        if only_public:
+            url_params["onlypublic"] = "yes"
 
-        if use_token_secret and self.api_secret and self.api_key:
-            # Use HMAC signature authentication for API key + secret
-            full_url = self._build_indico_request(
-                path, url_params, only_public
-            )
-            url = f"{self.base_url}{full_url}"
-            headers = {
-                "User-Agent": "Indico-MCP-Server/1.0",
-            }
-        else:
-            # Use Bearer token authentication
-            if only_public:
-                url_params["onlypublic"] = "yes"
-
-            url = f"{self.base_url}{path}"
-            if url_params:
-                url += f"?{urlencode(url_params)}"
-            headers = self.headers.copy()
+        url = f"{self.base_url}{path}"
+        if url_params:
+            url += f"?{urlencode(url_params)}"
 
         try:
-            response = await self.client.get(url, headers=headers)
+            response = await self.client.get(url, headers=self.headers)
             response.raise_for_status()
             return response
         except httpx.HTTPError as e:
@@ -200,57 +120,16 @@ class IndicoAPI:
     async def post(self, path: str, data: Dict[str, Any]) -> Dict[str, Any]:
         """Make POST request to Indico API"""
         try:
-            # Prepare authentication data
-            post_data = data.copy()
-            post_headers = {"User-Agent": "Indico-MCP-Server/1.0"}
+            url = f"{self.base_url}{path}"
 
-            if self.api_secret and self.api_key:
-                # For API key + secret authentication, use HMAC signature
-                # Convert data to query parameters for signature calculation
-                items = list(post_data.items())
-                items.append(("apikey", self.api_key))
-                items.append(("timestamp", str(int(time.time()))))
-                items = sorted(items, key=lambda x: x[0].lower())
-
-                # Build URL for signature
-                url_for_signature = "%s?%s" % (path, urlencode(items))
-                signature = hmac.new(
-                    self.api_secret.encode("utf-8"),
-                    url_for_signature.encode("utf-8"),
-                    hashlib.sha1,
-                ).hexdigest()
-
-                # Add signature to post data
-                post_data["apikey"] = self.api_key
-                post_data["timestamp"] = items[-2][
-                    1
-                ]  # Get the timestamp we added
-                post_data["signature"] = signature
-
-                url = f"{self.base_url}{path}"
+            # Use JSON for API endpoints, form data otherwise
+            if path.startswith("/api/"):
                 response = await self.client.post(
-                    url, data=post_data, headers=post_headers
-                )
-            elif "roomBooking" in path and self.api_key:
-                # For room booking API without secret, use simple API key
-                post_data["ak"] = self.api_key
-                url = f"{self.base_url}{path}"
-                response = await self.client.post(
-                    url, data=post_data, headers=post_headers
-                )
-            elif path.startswith("/api/") and self.bearer_token:
-                # For other API endpoints, use Bearer token with form data
-                post_headers["Authorization"] = f"Bearer {self.bearer_token}"
-                url = f"{self.base_url}{path}"
-                response = await self.client.post(
-                    url, data=post_data, headers=post_headers
+                    url, json=data, headers=self.headers
                 )
             else:
-                # For JSON endpoints with Bearer token
-                post_headers.update(self.headers)
-                url = f"{self.base_url}{path}"
                 response = await self.client.post(
-                    url, json=post_data, headers=post_headers
+                    url, data=data, headers=self.headers
                 )
 
             response.raise_for_status()
@@ -889,9 +768,9 @@ class IndicoClient:
             ]
 
     async def download_file_with_auth(self, file_info: Dict[str, Any], event_id: str) -> Optional[httpx.Response]:
-        """Try multiple methods to download a file with proper authentication"""
+        """Try multiple download paths to retrieve a file"""
         download_methods = []
-        
+
         # Method 1: Use download_url if available
         if file_info.get("download_url"):
             url = file_info["download_url"]
@@ -900,14 +779,14 @@ class IndicoClient:
             else:
                 path = url
             download_methods.append(("download_url", path))
-        
-        # Method 2: Modern API paths
+
+        # Method 2: API paths from file metadata
         download_methods.extend([
             ("modern_api", file_info.get("api_path", "")),
             ("legacy_export", file_info.get("legacy_path", "")),
         ])
-        
-        # Method 3: Alternative paths
+
+        # Method 3: Alternative path constructions
         alt_paths = [
             f"/event/{event_id}/contributions/{file_info.get('contrib_id', '')}/attachments/{file_info.get('attachment_id', '')}/download",
             f"/api/events/{event_id}/contributions/{file_info.get('contrib_id', '')}/materials/{file_info.get('folder_id', '')}/{file_info.get('attachment_id', '')}",
@@ -915,34 +794,19 @@ class IndicoClient:
             f"/event/{file_info.get('contrib_id', '')}/material/{file_info.get('folder_id', '')}/{file_info.get('attachment_id', '')}"
         ]
         download_methods.extend([(f"alternative_{i}", path) for i, path in enumerate(alt_paths)])
-        
+
         for method, path in download_methods:
             if not path:
                 continue
-                
+
             try:
-                print(f"*** Trying {method}: {path}")
-                
-                # Try with token+secret authentication first
-                if self.api.api_secret:
-                    response = await self.api.get_binary(path, force_token_secret=True)
-                    if response.status_code < 400:
-                        print(f"Success with {method} (token+secret): {response.status_code}")
-                        return response
-                
-                # Try with bearer token authentication
-                if self.api.bearer_token:
-                    response = await self.api.get_binary(path, force_token_secret=False)
-                    if response.status_code < 400:
-                        print(f"Success with {method} (bearer): {response.status_code}")
-                        return response
-                        
-                print(f"{method} failed: {response.status_code if 'response' in locals() else 'No response'}")
-                
+                response = await self.api.get_binary(path)
+                if response.status_code < 400:
+                    return response
             except Exception as e:
-                print(f"{method} error: {e}")
+                # Try next method
                 continue
-        
+
         return None
 
     async def get_files(
@@ -1081,10 +945,10 @@ class IndicoClient:
                 if download_files:
                     response += "🔽 Downloading files...\n\n"
 
-                    # Check if we have any authentication for file downloads
-                    if not (self.api.api_secret or self.api.bearer_token or self.api.api_key):
-                        response += "❌ File downloads require authentication (API token, bearer token, or api_key+secret).\n"
-                        response += "Please configure authentication credentials.\n\n"
+                    # Check if we have authentication for file downloads
+                    if not self.api.bearer_token:
+                        response += "❌ File downloads require authentication (Bearer token).\n"
+                        response += "Please configure a Bearer token.\n\n"
                         response += "Files found but not downloaded:\n"
                         for i, file_info in enumerate(files_found, 1):
                             response += f"{i}. {file_info['filename']}\n"
@@ -1202,12 +1066,11 @@ class IndicoClient:
                         response += f"   API Path: {file_info['api_path']}\n"
 
                         # If content is requested but download is disabled, try to fetch content without saving
-                        if include_content and self.api.api_secret:
+                        if include_content and self.api.bearer_token:
                             try:
                                 response += "   Fetching content...\n"
                                 file_response = await self.api.get_binary(
-                                    file_info["api_path"],
-                                    force_token_secret=True,
+                                    file_info["api_path"]
                                 )
                                 content_type = file_response.headers.get(
                                     "content-type", "application/octet-stream"
@@ -1225,13 +1088,13 @@ class IndicoClient:
                                     response += "   Content: [Binary file - content not extracted]\n"
                             except Exception as e:
                                 response += f"   Content: [Error fetching content: {str(e)}]\n"
-                        elif include_content and not self.api.api_secret:
-                            response += "   Content: [API secret required to fetch content]\n"
+                        elif include_content and not self.api.bearer_token:
+                            response += "   Content: [Bearer token required to fetch content]\n"
 
                         response += "\n"
 
-                    if include_content and not self.api.api_secret:
-                        response += "\n💡 Set download_files=True to download the files, or configure API secret to fetch content.\n"
+                    if include_content and not self.api.bearer_token:
+                        response += "\n💡 Set download_files=True to download the files, or configure Bearer token to fetch content.\n"
                     else:
                         response += "\n💡 Set download_files=True to download the files.\n"
 
@@ -1388,19 +1251,13 @@ class IndicoClient:
 async def main():
     # Example usage
     bearer_token = input("Enter your Bearer token (optional): ").strip()
-    api_key = input("Enter your API key (optional): ").strip()
-    api_secret = input("Enter your API secret (optional): ").strip()
 
-    # Convert empty strings to None
+    # Convert empty string to None
     bearer_token = bearer_token if bearer_token else None
-    api_key = api_key if api_key else None
-    api_secret = api_secret if api_secret else None
 
     api = IndicoAPI(
         "https://indico.cern.ch",
         bearer_token=bearer_token,
-        api_key=api_key,
-        api_secret=api_secret,
     )
 
     client = IndicoClient(api)

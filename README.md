@@ -51,9 +51,7 @@ Add this to your VS Code settings (`.vscode/settings.json` or user settings):
       "args": ["indico-mcp-server"],
       "env": {
         "INDICO_BASE_URL": "https://indico.cern.ch",
-        "INDICO_BEARER_TOKEN": "indp_your_token_here",
-        "INDICO_API_KEY": "your_api_key_here",
-        "INDICO_API_SECRET": "your_api_secret_here"
+        "INDICO_BEARER_TOKEN": "indp_your_token_here"
       }
     }
   }
@@ -68,7 +66,7 @@ Add this to your VS Code settings (`.vscode/settings.json` or user settings):
 - 📅 **Event Details**: Get comprehensive event information including contributions and materials
 - 🏢 **Category Management**: Browse and search event categories
 - 📄 **File Access**: List and access event attachments and materials
-- 🔐 **Secure Authentication**: Support for Bearer tokens, API keys, and token+secret pairs
+- 🔐 **Secure Authentication**: Modern Bearer token authentication
 - 🌍 **Multi-Instance Support**: Works with any Indico instance (CERN, universities, etc.)
 
 ## Configuration
@@ -80,9 +78,7 @@ The server supports two configuration methods:
 Set these environment variables or add them to your MCP server configuration:
 
 - `INDICO_BASE_URL` - Your Indico instance URL (e.g., `https://indico.cern.ch`)
-- `INDICO_BEARER_TOKEN` - Bearer token for authentication (optional but recommended)
-- `INDICO_API_KEY` - API key for legacy authentication (optional)
-- `INDICO_API_SECRET` - API secret paired with the key (optional)
+- `INDICO_BEARER_TOKEN` - Bearer token for authentication (optional for public data access)
 
 ### Method 2: Runtime Configuration (Claude Desktop)
 
@@ -91,28 +87,102 @@ Use the `configure` tool through your MCP client:
 ```javascript
 {
   "base_url": "https://indico.cern.ch",
-  "bearer_token": "indp_your_bearer_token_here",
-  "api_key": "your_api_key_here",
-  "api_secret": "your_api_secret_here"
+  "bearer_token": "indp_your_bearer_token_here"  // optional for public data
 }
 ```
 
-### Getting API Credentials
+## Authentication
 
-1. Go to your Indico instance (e.g., `https://indico.cern.ch`)
-2. Navigate to **User Preferences** → **API**
-3. Create a new API token with these scopes:
-   - `read:legacy_api` (for basic search and read operations)
-   - `write:legacy_api` (for creating events and booking rooms - optional)
-   - `read:user` (for user information - optional)
+### Getting Your Bearer Token
 
-### Authentication Types
+The server uses modern Bearer token authentication to access Indico APIs. Bearer tokens are API keys that start with `indp_` prefix.
 
-The server supports three authentication methods:
+**Step-by-step guide:**
 
-1. **Bearer Tokens** (`indp_` prefixed) - Modern authentication for most operations
-2. **API Keys** (40-character strings) - Legacy authentication for some operations
-3. **Token+Secret Pairs** - Required for file downloads and certain APIs
+1. **Navigate to your Indico instance**
+   - Go to your Indico URL (e.g., `https://indico.cern.ch`)
+   - Log in to your account
+
+2. **Access API settings**
+   - Click on your profile icon (top-right corner)
+   - Select **Preferences**
+   - Go to the **API** tab
+
+3. **Create a new token**
+   - Click **Create token**
+   - Give it a descriptive name (e.g., "MCP Server Access")
+   - Select required scopes:
+     - ✅ `read:legacy_api` - Required for searching and reading events
+     - ✅ `write:legacy_api` - Optional, only if you need to create events or book rooms
+     - ✅ `read:user` - Optional, for accessing user information
+
+4. **Copy your token**
+   - Your token will start with `indp_`
+   - Copy it immediately - you won't be able to see it again
+   - Store it securely in your configuration
+
+### Public vs Authenticated Access
+
+**Public Access (No Token Required):**
+
+- Search for public events
+- Browse public categories
+- View public event details
+- Access publicly available files
+
+**Authenticated Access (Token Required):**
+
+- Access private/restricted events
+- Download protected files
+- Create new events
+- Book rooms
+- Access user-specific information
+
+### Token Security
+
+⚠️ **Important Security Notes:**
+
+- Never commit tokens to version control
+- Store tokens in environment variables or secure configuration files
+- Tokens have the same access level as your user account
+- Revoke tokens immediately if compromised
+- Create separate tokens for different applications
+- Set appropriate scopes - only grant permissions you need
+
+### Example Configurations
+
+**For public data access only (no token needed):**
+
+```json
+{
+  "mcpServers": {
+    "indico": {
+      "command": "npx",
+      "args": ["indico-mcp-server"],
+      "env": {
+        "INDICO_BASE_URL": "https://indico.cern.ch"
+      }
+    }
+  }
+}
+```
+
+**For authenticated access:**
+
+```json
+{
+  "mcpServers": {
+    "indico": {
+      "command": "npx",
+      "args": ["indico-mcp-server"],
+      "env": {
+        "INDICO_BASE_URL": "https://indico.cern.ch",
+        "INDICO_BEARER_TOKEN": "indp_your_token_here"
+      }
+    }
+  }
+}
+```
 
 ## Available Tools
 
@@ -130,6 +200,7 @@ The server supports three authentication methods:
 ### Usage Examples
 
 #### Search for events
+
 ```javascript
 // Search in a specific category
 search_events({
@@ -147,6 +218,7 @@ search_events_by_term({
 ```
 
 #### Get event details
+
 ```javascript
 get_event_details({
   "event_id": "1234567"
@@ -154,6 +226,7 @@ get_event_details({
 ```
 
 #### Browse categories
+
 ```javascript
 search_categories({
   "search_term": "physics"
@@ -252,3 +325,4 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 ## Changelog
 
 See [CHANGELOG.md](CHANGELOG.md) for a list of changes and version history.
+

@@ -40,11 +40,9 @@ except ImportError:
 # Server configuration
 app: Server = Server("indico-mcp-server")
 
-# Global configuration - these should be set via environment variables or config
+# Global configuration - will be set via environment variables or configure tool
 INDICO_BASE_URL = ""  # Will be set during initialization
 BEARER_TOKEN = ""  # Will be set during initialization (Bearer token)
-API_KEY = ""  # Will be set during initialization (API key)
-API_SECRET = ""  # Will be set during initialization (API secret)
 
 # Global API instance
 api: Optional[IndicoAPI] = None
@@ -125,12 +123,9 @@ Examples:
             {
                 "base_url": INDICO_BASE_URL,
                 "has_bearer_token": bool(BEARER_TOKEN),
-                "has_api_key": bool(API_KEY),
-                "has_api_secret": bool(API_SECRET),
                 "bearer_token_prefix": BEARER_TOKEN[:8] + "..."
                 if BEARER_TOKEN
                 else "None",
-                "api_key_prefix": API_KEY[:8] + "..." if API_KEY else "None",
                 "authenticated": api is not None,
             },
             indent=2,
@@ -145,7 +140,7 @@ async def handle_list_tools() -> list[Tool]:
     return [
         Tool(
             name="configure",
-            description="Configure Indico server connection with Bearer token, API key, and API secret",
+            description="Configure Indico server connection with Bearer token authentication",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -156,14 +151,6 @@ async def handle_list_tools() -> list[Tool]:
                     "bearer_token": {
                         "type": "string",
                         "description": "Bearer token (starts with 'indp_') for API authentication",
-                    },
-                    "api_key": {
-                        "type": "string",
-                        "description": "API key for token+secret authentication and file downloads",
-                    },
-                    "api_secret": {
-                        "type": "string",
-                        "description": "API secret for token+secret authentication and file downloads",
                     },
                 },
                 "required": ["base_url"],
@@ -471,29 +458,16 @@ async def handle_call_tool(
     name: str, arguments: dict
 ) -> list[types.TextContent]:
     """Handle tool calls"""
-    global INDICO_BASE_URL, BEARER_TOKEN, API_KEY, API_SECRET, api, client
+    global INDICO_BASE_URL, BEARER_TOKEN, api, client
 
     if name == "configure":
         INDICO_BASE_URL = arguments["base_url"]
         BEARER_TOKEN = arguments.get("bearer_token", "")
-        API_KEY = arguments.get("api_key", "")
-        API_SECRET = arguments.get("api_secret", "")
 
-        # Validate that at least one authentication method is provided
-        if not BEARER_TOKEN and not (API_KEY and API_SECRET):
-            return [
-                types.TextContent(
-                    type="text",
-                    text="❌ Error: Please provide either a Bearer token or both API key and API secret for authentication.",
-                )
-            ]
-
-        # Initialize API client with all available authentication methods
+        # Initialize API client with Bearer token
         api = IndicoAPI(
             INDICO_BASE_URL,
             bearer_token=BEARER_TOKEN if BEARER_TOKEN else None,
-            api_key=API_KEY if API_KEY else None,
-            api_secret=API_SECRET if API_SECRET else None,
         )
         client = IndicoClient(api)
 
@@ -502,13 +476,11 @@ async def handle_call_tool(
             user_info = await api.get("/api/user/")
             user_name = f"{user_info.get('first_name', '')} {user_info.get('last_name', '')}".strip()
 
-            auth_info = "Authentication configured:\n"
+            auth_info = ""
             if BEARER_TOKEN:
-                auth_info += f"Bearer Token: {BEARER_TOKEN[:8]}...\n"
-            if API_KEY:
-                auth_info += f"API Key: {API_KEY[:8]}...\n"
-            if API_SECRET:
-                auth_info += f"API Secret: {API_SECRET[:4]}...\n"
+                auth_info = f"Bearer Token: {BEARER_TOKEN[:8]}...\n"
+            else:
+                auth_info = "No authentication (public access only)\n"
 
             return [
                 types.TextContent(
@@ -520,20 +492,18 @@ async def handle_call_tool(
                 )
             ]
         except Exception as e:
-            auth_info = "Authentication configured:\n"
+            auth_info = ""
             if BEARER_TOKEN:
-                auth_info += f"Bearer Token: {BEARER_TOKEN[:8]}...\n"
-            if API_KEY:
-                auth_info += f"API Key: {API_KEY[:8]}...\n"
-            if API_SECRET:
-                auth_info += f"API Secret: {API_SECRET[:4]}...\n"
+                auth_info = f"Bearer Token: {BEARER_TOKEN[:8]}...\n"
+            else:
+                auth_info = "No authentication (public access only)\n"
 
             return [
                 types.TextContent(
                     type="text",
                     text=f"⚠️ Configured Indico connection to {INDICO_BASE_URL}\n"
                     f"{auth_info}"
-                    f"Note: Could not verify user info ({e}). This might be normal if read:user scope is not granted.",
+                    f"Note: Could not verify user info ({e}). This might be normal if read:user scope is not granted or no authentication is provided.",
                 )
             ]
 
@@ -640,20 +610,16 @@ async def handle_call_tool(
 async def main():
     """Main entry point"""
     # Initialize from environment variables if available
-    global INDICO_BASE_URL, BEARER_TOKEN, API_KEY, API_SECRET, api, client
+    global INDICO_BASE_URL, BEARER_TOKEN, api, client
 
     INDICO_BASE_URL = os.getenv("INDICO_BASE_URL", "")
     BEARER_TOKEN = os.getenv("BEARER_TOKEN", "")
-    API_KEY = os.getenv("API_KEY", "")
-    API_SECRET = os.getenv("API_SECRET", "")
 
-    if INDICO_BASE_URL and (BEARER_TOKEN or (API_KEY and API_SECRET)):
-        # Initialize API client with all available authentication methods
+    if INDICO_BASE_URL:
+        # Initialize API client with Bearer token (if provided)
         api = IndicoAPI(
             INDICO_BASE_URL,
             bearer_token=BEARER_TOKEN if BEARER_TOKEN else None,
-            api_key=API_KEY if API_KEY else None,
-            api_secret=API_SECRET if API_SECRET else None,
         )
         client = IndicoClient(api)
 

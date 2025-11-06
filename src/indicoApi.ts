@@ -6,8 +6,6 @@ import * as path from 'path';
 export interface IndicoApiOptions {
   baseUrl: string;
   bearerToken?: string;
-  apiKey?: string;
-  apiSecret?: string;
 }
 
 export interface EventDetails {
@@ -68,15 +66,11 @@ export interface DownloadResult {
 export class IndicoAPI {
   private baseUrl: string;
   private bearerToken?: string;
-  private apiKey?: string;
-  private apiSecret?: string;
   private client: AxiosInstance;
 
   constructor(options: IndicoApiOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, '');
     this.bearerToken = options.bearerToken;
-    this.apiKey = options.apiKey;
-    this.apiSecret = options.apiSecret;
 
     // Create axios client with minimal default headers to avoid conflicts
     this.client = axios.create({
@@ -85,65 +79,16 @@ export class IndicoAPI {
     });
   }
 
-  private buildIndicoRequest(
-    path: string, 
-    params: Record<string, any> = {}, 
-    onlyPublic = false, 
-    persistent = false
-  ): string {
-    const items = Object.entries(params);
-    
-    if (this.apiKey) {
-      items.push(['apikey', this.apiKey]);
-    }
-    if (onlyPublic) {
-      items.push(['onlypublic', 'yes']);
-    }
-    
-    if (this.apiSecret) {
-      if (!persistent) {
-        items.push(['timestamp', Math.floor(Date.now() / 1000).toString()]);
-      }
-      
-      // Sort items by key (case-insensitive) to match Python implementation
-      const sortedItems = items.sort(([a], [b]) => a.toLowerCase().localeCompare(b.toLowerCase()));
-      
-      const query = sortedItems
-        .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
-        .join('&');
-      
-      const signature = crypto
-        .createHmac('sha1', this.apiSecret)
-        .update(`${path}?${query}`)
-        .digest('hex');
-      
-      sortedItems.push(['signature', signature]);
-      
-      const queryString = sortedItems
-        .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
-        .join('&');
-      
-      return `${this.baseUrl}${path}?${queryString}`;
-    }
-    
-    const queryString = items
-      .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
-      .join('&');
-    
-    return `${this.baseUrl}${path}${queryString ? '?' + queryString : ''}`;
-  }
-
   async get(path: string, params: Record<string, any> = {}): Promise<any> {
-    const url = this.buildIndicoRequest(path, params);
-    
-    // If using API key+secret authentication, don't send Bearer token headers
-    const useTokenSecret = this.apiSecret && this.apiKey;
+    const queryParams = new URLSearchParams(params).toString();
+    const url = `${this.baseUrl}${path}${queryParams ? '?' + queryParams : ''}`;
+
     const headers: Record<string, string> = {
-      'User-Agent': 'Indico-MCP-Server/1.0'  // Match Python exactly
+      'User-Agent': 'Indico-MCP-Server/1.0',
+      'Content-Type': 'application/json'
     };
-    
-    // Only add Bearer token if NOT using API key+secret
-    if (this.bearerToken && !useTokenSecret) {
+
+    if (this.bearerToken) {
       headers.Authorization = `Bearer ${this.bearerToken}`;
     }
     
@@ -152,101 +97,52 @@ export class IndicoAPI {
   }
 
   async post(path: string, data: Record<string, any> = {}): Promise<any> {
-    const postData = { ...data };
-    const postHeaders: Record<string, string> = {
+    const url = `${this.baseUrl}${path}`;
+    const headers: Record<string, string> = {
       'User-Agent': 'Indico-MCP-Server/1.0'
     };
 
-    if (this.apiSecret && this.apiKey) {
-      // For API key + secret authentication, use HMAC signature
-      const items = Object.entries(postData);
-      items.push(['apikey', this.apiKey]);
-      items.push(['timestamp', Math.floor(Date.now() / 1000).toString()]);
-      
-      const sortedItems = items.sort(([a], [b]) => a.toLowerCase().localeCompare(b.toLowerCase()));
-      
-      // Build URL for signature
-      const query = sortedItems.map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
-      const urlForSignature = `${path}?${query}`;
-      
-      const signature = crypto
-        .createHmac('sha1', this.apiSecret)
-        .update(urlForSignature)
-        .digest('hex');
+    if (this.bearerToken) {
+      headers.Authorization = `Bearer ${this.bearerToken}`;
+    }
 
-      // Add signature to post data
-      postData.apikey = this.apiKey;
-      postData.timestamp = sortedItems.find(([k]) => k === 'timestamp')?.[1];
-      postData.signature = signature;
-
-      const url = `${this.baseUrl}${path}`;
-      const response = await this.client.post(url, postData, { headers: postHeaders });
-      return response.data;
-    } else if (path.includes('roomBooking') && this.apiKey) {
-      // For room booking API without secret, use simple API key
-      postData.ak = this.apiKey;
-      const url = `${this.baseUrl}${path}`;
-      const response = await this.client.post(url, postData, { headers: postHeaders });
-      return response.data;
-    } else if (path.startsWith('/api/') && this.bearerToken) {
-      // For other API endpoints, use Bearer token with form data
-      postHeaders.Authorization = `Bearer ${this.bearerToken}`;
-      const url = `${this.baseUrl}${path}`;
-      const response = await this.client.post(url, postData, { headers: postHeaders });
+    // Use JSON for API endpoints, form data otherwise
+    if (path.startsWith('/api/')) {
+      headers['Content-Type'] = 'application/json';
+      const response = await this.client.post(url, data, { headers });
       return response.data;
     } else {
-      // For JSON endpoints with Bearer token
-      if (this.bearerToken) {
-        postHeaders.Authorization = `Bearer ${this.bearerToken}`;
-        postHeaders['Content-Type'] = 'application/json';
-      }
-      const url = `${this.baseUrl}${path}`;
-      const response = await this.client.post(url, postData, { headers: postHeaders });
+      const response = await this.client.post(url, data, { headers });
       return response.data;
     }
   }
 
   async getBinary(
-    path: string, 
-    params: Record<string, any> = {}, 
-    forceTokenSecret = false
+    path: string,
+    params: Record<string, any> = {}
   ): Promise<AxiosResponse> {
-    const useTokenSecret = forceTokenSecret || (this.apiSecret && !this.bearerToken);
-    
-    if (useTokenSecret && this.apiSecret && this.apiKey) {
-      // Use HMAC signature authentication for API key + secret
-      const url = this.buildIndicoRequest(path, params);
-      return await this.client.get(url, { 
+    const searchParams = new URLSearchParams(params).toString();
+    const url = `${this.baseUrl}${path}${searchParams ? '?' + searchParams : ''}`;
+
+    const headers: Record<string, string> = {
+      'User-Agent': 'Indico-MCP-Server/1.0'
+    };
+
+    if (this.bearerToken) {
+      headers.Authorization = `Bearer ${this.bearerToken}`;
+    }
+
+    try {
+      return await this.client.get(url, {
         responseType: 'arraybuffer',
-        headers: {
-          'User-Agent': 'Indico-MCP-Server/1.0'  // Match Python exactly
-        }
+        headers
       });
-    } else {
-      // Use Bearer token authentication or public access
-      const searchParams = new URLSearchParams(params).toString();
-      const url = `${this.baseUrl}${path}${searchParams ? '?' + searchParams : ''}`;
-      
-      const headers: Record<string, string> = {
-        'User-Agent': 'Indico-MCP-Server/1.0'  // Match Python exactly
-      };
-      
-      if (this.bearerToken) {
-        headers.Authorization = `Bearer ${this.bearerToken}`;
+    } catch (error) {
+      // Enhanced error reporting
+      if (error instanceof Error) {
+        console.log(`Binary download failed for ${path}: ${error.message}`);
       }
-      
-      try {
-        return await this.client.get(url, { 
-          responseType: 'arraybuffer',
-          headers 
-        });
-      } catch (error) {
-        // Enhanced error reporting
-        if (error instanceof Error) {
-          console.log(`Binary download failed for ${path}: ${error.message}`);
-        }
-        throw error;
-      }
+      throw error;
     }
   }
 
@@ -562,71 +458,14 @@ export class IndicoAPI {
       try {
         console.log(`*** Trying ${method}: ${urlPath}`);
 
-        // Try public access first if no authentication is configured
-        if (!this.apiSecret && !this.bearerToken && !this.apiKey) {
-          try {
-            const response = await this.client.get(`${this.baseUrl}${urlPath}`, { 
-              responseType: 'arraybuffer',
-              headers: {
-                'User-Agent': 'Indico-MCP-Server-Node/1.0'
-              }
-            });
-            if (response.status < 400) {
-              console.log(`Success with ${method} (public): ${response.status}`);
-              return response;
-            }
-          } catch (error) {
-            console.log(`${method} (public) failed:`, error instanceof Error ? error.message : error);
-          }
-        }
-
-        // Try with token+secret authentication first
-        if (this.apiSecret) {
-          try {
-            const response = await this.getBinary(urlPath, {}, true);
-            if (response.status < 400) {
-              console.log(`Success with ${method} (token+secret): ${response.status}`);
-              return response;
-            }
-          } catch (error) {
-            console.log(`${method} (token+secret) failed:`, error instanceof Error ? error.message : error);
-          }
-        }
-
-        // Try with bearer token authentication
-        if (this.bearerToken) {
-          try {
-            const response = await this.getBinary(urlPath, {}, false);
-            if (response.status < 400) {
-              console.log(`Success with ${method} (bearer): ${response.status}`);
-              return response;
-            }
-          } catch (error) {
-            console.log(`${method} (bearer) failed:`, error instanceof Error ? error.message : error);
-          }
-        }
-
-        // Try with API key if available (without secret)
-        if (this.apiKey && !this.apiSecret) {
-          try {
-            const params = new URLSearchParams({ apikey: this.apiKey }).toString();
-            const url = `${this.baseUrl}${urlPath}?${params}`;
-            const response = await this.client.get(url, { 
-              responseType: 'arraybuffer',
-              headers: {
-                'User-Agent': 'Indico-MCP-Server-Node/1.0'
-              }
-            });
-            if (response.status < 400) {
-              console.log(`Success with ${method} (apikey): ${response.status}`);
-              return response;
-            }
-          } catch (error) {
-            console.log(`${method} (apikey) failed:`, error instanceof Error ? error.message : error);
-          }
+        // Try with Bearer token authentication (or public if no token)
+        const response = await this.getBinary(urlPath);
+        if (response.status < 400) {
+          console.log(`Success with ${method}: ${response.status}`);
+          return response;
         }
       } catch (error) {
-        console.log(`${method} error:`, error instanceof Error ? error.message : error);
+        console.log(`${method} failed:`, error instanceof Error ? error.message : error);
         continue;
       }
     }
