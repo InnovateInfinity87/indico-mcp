@@ -27,6 +27,19 @@ import hashlib
 import hmac
 import time
 
+try:
+    from .utils import (
+        build_person_link_data, build_location_data,
+        build_occurrence_data, build_category_data,
+        parse_datetime_to_date_time, compute_duration_minutes,
+    )
+except ImportError:
+    from utils import (
+        build_person_link_data, build_location_data,
+        build_occurrence_data, build_category_data,
+        parse_datetime_to_date_time, compute_duration_minutes,
+    )
+
 
 class IndicoAPI:
     """Helper class for making authenticated requests to Indico API
@@ -138,6 +151,88 @@ class IndicoAPI:
             raise Exception(f"Indico API POST request failed: {e}")
         except json.JSONDecodeError as e:
             raise Exception(f"Failed to parse Indico API response: {e}")
+
+    def _build_internal_headers(self, include_content_type: bool = True) -> Dict[str, str]:
+        """Build headers for internal Indico endpoints."""
+        headers = {
+            **self.headers,
+            "X-Requested-With": "XMLHttpRequest",
+        }
+        if not include_content_type:
+            headers.pop("Content-Type", None)
+        return headers
+
+    def _check_indico_error(self, result: Any) -> None:
+        """Raise if Indico returned an application-level error."""
+        if isinstance(result, dict) and "error" in result:
+            error_info = result["error"]
+            if isinstance(error_info, dict) and "message" in error_info:
+                raise Exception(f"Indico error: {error_info['message']}")
+            raise Exception(f"Indico error: {error_info}")
+
+    async def post_internal(
+        self, path: str, data: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """POST to Indico internal frontend endpoints.
+
+        Uses form-encoded data with X-Requested-With header, which is
+        required by Indico's internal endpoints that lack a public REST API
+        for write operations.
+
+        Args:
+            path: Endpoint path (e.g., "/event/123/manage/contributions/create").
+            data: Form data to send (will be form-encoded, not JSON).
+
+        Returns:
+            Parsed JSON response dict.
+        """
+        try:
+            url = f"{self.base_url}{path}"
+            response = await self.client.post(
+                url, data=data,
+                headers=self._build_internal_headers(include_content_type=False),
+            )
+            response.raise_for_status()
+            result = response.json()
+            self._check_indico_error(result)
+            return result
+        except httpx.HTTPError as e:
+            raise Exception(
+                f"Indico internal POST request failed: {e}"
+            )
+        except json.JSONDecodeError as e:
+            raise Exception(
+                f"Failed to parse Indico internal response: {e}"
+            )
+
+    async def delete_internal(self, path: str) -> Dict[str, Any]:
+        """DELETE for Indico internal endpoints (e.g., timetable deletion).
+
+        Uses X-Requested-With header with Bearer token authentication.
+
+        Args:
+            path: Endpoint path (e.g., "/event/123/manage/timetable/entry/5").
+
+        Returns:
+            Parsed JSON response dict.
+        """
+        try:
+            url = f"{self.base_url}{path}"
+            response = await self.client.delete(
+                url, headers=self._build_internal_headers(),
+            )
+            response.raise_for_status()
+            result = response.json()
+            self._check_indico_error(result)
+            return result
+        except httpx.HTTPError as e:
+            raise Exception(
+                f"Indico internal DELETE request failed: {e}"
+            )
+        except json.JSONDecodeError as e:
+            raise Exception(
+                f"Failed to parse Indico internal response: {e}"
+            )
 
 
 class IndicoClient:
@@ -1244,6 +1339,593 @@ class IndicoClient:
                     "- File is private and you don't have access\n"
                     "- Network connectivity issues\n"
                     "- Authentication problems",
+                )
+            ]
+
+    # ------------------------------------------------------------------ #
+    #  Event / Session / Contribution / Timetable management methods      #
+    # ------------------------------------------------------------------ #
+
+    async def _create_event_raw(
+        self,
+        title: str,
+        category_id: str,
+        event_type: str,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        timezone: Optional[str] = None,
+        description: Optional[str] = None,
+        location: Optional[str] = None,
+        room: Optional[str] = None,
+        speakers: Optional[List[Dict[str, str]]] = None,
+    ) -> Dict[str, Any]:
+        """Create an event via Indico's internal frontend endpoint.
+
+        Returns the raw JSON response from Indico.
+        """
+        effective_timezone = timezone or "Europe/Zurich"
+        try:
+            from zoneinfo import ZoneInfo
+            today = datetime.now(ZoneInfo(effective_timezone)).strftime("%Y-%m-%d")
+        except (ImportError, KeyError):
+            today = datetime.now().strftime("%Y-%m-%d")
+
+        if start_date:
+            start_date_str, start_time_str = parse_datetime_to_date_time(start_date)
+        else:
+            start_date_str = today
+            start_time_str = "09:00"
+
+        if end_date:
+            end_date_str, end_time_str = parse_datetime_to_date_time(end_date)
+        else:
+            end_date_str = today
+            end_time_str = "18:00"
+
+        # Compute duration from the effective start/end times
+        effective_start = f"{start_date_str}T{start_time_str}:00"
+        effective_end = f"{end_date_str}T{end_time_str}:00"
+        duration = compute_duration_minutes(effective_start, effective_end)
+
+        form_data = {
+            "event-creation-title": title,
+            "event-creation-category": build_category_data(category_id),
+            "event-creation-occurrences": build_occurrence_data(
+                start_date_str, start_time_str, duration
+            ),
+            "event-creation-timezone": effective_timezone,
+            "event-creation-location_data": build_location_data(
+                location or "", room or "", ""
+            ),
+            "event-creation-person_link_data": (
+                build_person_link_data(speakers) if speakers else "[]"
+            ),
+            "event-creation-protection_mode": "0",
+        }
+        if description:
+            form_data["event-creation-description"] = description
+
+        return await self.api.post_internal(
+            f"/event/create/{event_type}", form_data
+        )
+
+    async def create_event(
+        self,
+        title: str,
+        category_id: str,
+        event_type: str,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        timezone: Optional[str] = None,
+        description: Optional[str] = None,
+        location: Optional[str] = None,
+        room: Optional[str] = None,
+        speakers: Optional[List[Dict[str, str]]] = None,
+    ) -> list[types.TextContent]:
+        """Create an event and return a formatted TextContent response."""
+        try:
+            result = await self._create_event_raw(
+                title=title,
+                category_id=category_id,
+                event_type=event_type,
+                start_date=start_date,
+                end_date=end_date,
+                timezone=timezone,
+                description=description,
+                location=location,
+                room=room,
+                speakers=speakers,
+            )
+
+            event_id = result.get("id", "unknown")
+            event_url = f"{self.api.base_url}/event/{event_id}/"
+
+            response = "Event created successfully!\n\n"
+            response += f"Title: {title}\n"
+            response += f"Type: {event_type}\n"
+            response += f"Event ID: {event_id}\n"
+            response += f"URL: {event_url}\n"
+
+            return [types.TextContent(type="text", text=response)]
+        except Exception as e:
+            return [
+                types.TextContent(
+                    type="text",
+                    text=f"Failed to create event: {e}\n\n"
+                    "Possible issues:\n"
+                    "- Check your token has write:legacy_api scope\n"
+                    f"- Verify you have create permissions in category {category_id}\n"
+                    "- Ensure date format is ISO (e.g., 2026-03-01T09:00:00)",
+                )
+            ]
+
+    async def _create_session_raw(
+        self,
+        event_id: str,
+        title: str,
+        description: Optional[str] = None,
+        colors: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Create a session in an event via the internal endpoint.
+
+        Session timing is controlled by timetable entries, not at creation time.
+        Returns the raw JSON response from Indico.
+        """
+        default_colors = {"text": "#ffffff", "background": "#1a1a5c"}
+        effective_colors = colors or default_colors
+
+        form_data = {
+            "title": title,
+            "description": description or "",
+            "default_contribution_duration": "20",
+            "colors": json.dumps(effective_colors),
+        }
+
+        return await self.api.post_internal(
+            f"/event/{event_id}/manage/sessions/create", form_data
+        )
+
+    async def create_session(
+        self,
+        event_id: str,
+        title: str,
+        description: Optional[str] = None,
+        colors: Optional[Dict[str, str]] = None,
+    ) -> list[types.TextContent]:
+        """Create a session and return a formatted TextContent response."""
+        try:
+            result = await self._create_session_raw(
+                event_id=event_id,
+                title=title,
+                description=description,
+                colors=colors,
+            )
+
+            session_id = result.get("id", "unknown")
+
+            response = "Session created successfully!\n\n"
+            response += f"Title: {title}\n"
+            response += f"Session ID: {session_id}\n"
+            response += f"Event ID: {event_id}\n"
+
+            return [types.TextContent(type="text", text=response)]
+        except Exception as e:
+            return [
+                types.TextContent(
+                    type="text",
+                    text=f"Failed to create session: {e}\n\n"
+                    "Possible issues:\n"
+                    f"- Check you have manage permissions on event {event_id}\n"
+                    "- Verify the event exists and is accessible",
+                )
+            ]
+
+    async def _create_contribution_raw(
+        self,
+        event_id: str,
+        title: str,
+        description: Optional[str] = None,
+        duration_minutes: Optional[int] = None,
+        speakers: Optional[List[Dict[str, str]]] = None,
+        session_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Create a contribution in an event via the internal endpoint.
+
+        Returns the raw JSON response from Indico.
+        """
+        form_data = {
+            "title": title,
+            "description": description or "",
+            "duration": str(duration_minutes if duration_minutes is not None else 20),
+            "person_link_data": (
+                build_person_link_data(speakers) if speakers else "[]"
+            ),
+            "session_id": session_id or "",
+        }
+
+        return await self.api.post_internal(
+            f"/event/{event_id}/manage/contributions/create", form_data
+        )
+
+    async def create_contribution(
+        self,
+        event_id: str,
+        title: str,
+        description: Optional[str] = None,
+        duration_minutes: Optional[int] = None,
+        speakers: Optional[List[Dict[str, str]]] = None,
+        session_id: Optional[str] = None,
+    ) -> list[types.TextContent]:
+        """Create a contribution and return a formatted TextContent response."""
+        try:
+            result = await self._create_contribution_raw(
+                event_id=event_id,
+                title=title,
+                description=description,
+                duration_minutes=duration_minutes,
+                speakers=speakers,
+                session_id=session_id,
+            )
+
+            contribution_id = result.get("id", "unknown")
+
+            response = "Contribution created successfully!\n\n"
+            response += f"Title: {title}\n"
+            response += f"Contribution ID: {contribution_id}\n"
+            response += f"Event ID: {event_id}\n"
+            if session_id:
+                response += f"Session ID: {session_id}\n"
+
+            return [types.TextContent(type="text", text=response)]
+        except Exception as e:
+            return [
+                types.TextContent(
+                    type="text",
+                    text=f"Failed to create contribution: {e}\n\n"
+                    "Possible issues:\n"
+                    f"- Check you have manage permissions on event {event_id}\n"
+                    "- Verify the event exists and is accessible",
+                )
+            ]
+
+    async def add_timetable_entry(
+        self,
+        event_id: str,
+        entry_type: str,
+        object_id: str,
+        start_date: str,
+        duration_minutes: Optional[int] = None,
+    ) -> list[types.TextContent]:
+        """Add an entry to the event timetable."""
+        try:
+            date_str, time_str = parse_datetime_to_date_time(start_date)
+
+            form_data: Dict[str, Any] = {
+                "type": entry_type,
+                "objectId": object_id,
+                "startDate": f"{date_str} {time_str}",
+            }
+            if duration_minutes is not None:
+                form_data["duration"] = str(duration_minutes)
+
+            result = await self.api.post_internal(
+                f"/event/{event_id}/manage/timetable/", form_data
+            )
+
+            response = "Timetable entry added successfully!\n\n"
+            response += f"Entry type: {entry_type}\n"
+            response += f"Object ID: {object_id}\n"
+            response += f"Start: {date_str} {time_str}\n"
+            if duration_minutes is not None:
+                response += f"Duration: {duration_minutes} minutes\n"
+            response += f"Event ID: {event_id}\n"
+            response += f"\nResponse: {json.dumps(result, indent=2)}\n"
+
+            return [types.TextContent(type="text", text=response)]
+        except Exception as e:
+            return [
+                types.TextContent(
+                    type="text",
+                    text=f"Failed to add timetable entry: {e}\n\n"
+                    "Possible issues:\n"
+                    f"- Check you have manage permissions on event {event_id}\n"
+                    "- Verify the object_id and entry_type are valid\n"
+                    "- Ensure start_date is in ISO format",
+                )
+            ]
+
+    async def delete_timetable_entry(
+        self,
+        event_id: str,
+        entry_id: str,
+    ) -> list[types.TextContent]:
+        """Delete a timetable entry from an event."""
+        try:
+            await self.api.delete_internal(
+                f"/event/{event_id}/manage/timetable/{entry_id}"
+            )
+
+            response = "Timetable entry deleted successfully!\n\n"
+            response += f"Entry ID: {entry_id}\n"
+            response += f"Event ID: {event_id}\n"
+
+            return [types.TextContent(type="text", text=response)]
+        except Exception as e:
+            return [
+                types.TextContent(
+                    type="text",
+                    text=f"Failed to delete timetable entry: {e}\n\n"
+                    "Possible issues:\n"
+                    f"- Check you have manage permissions on event {event_id}\n"
+                    f"- Verify entry_id {entry_id} exists",
+                )
+            ]
+
+    async def create_event_with_agenda(
+        self,
+        title: str,
+        category_id: str,
+        event_type: str,
+        start_date: str,
+        end_date: str,
+        timezone: Optional[str] = None,
+        description: Optional[str] = None,
+        location: Optional[str] = None,
+        room: Optional[str] = None,
+        speakers: Optional[List[Dict[str, str]]] = None,
+        agenda: Optional[List[Dict[str, Any]]] = None,
+    ) -> list[types.TextContent]:
+        """Create an event with a full agenda (sessions and contributions).
+
+        The *agenda* parameter is a list of items. Each item is a dict with:
+        - ``title`` (str): session or contribution title.
+        - ``description`` (str, optional): description text.
+        - ``speakers`` (list[dict], optional): speaker dicts.
+        - ``duration_minutes`` (int, optional): duration for standalone contributions.
+        - ``contributions`` (list[dict], optional): if present the item is
+          treated as a *session* and each entry in the list becomes a
+          contribution inside that session.  Each contribution dict may have
+          ``title``, ``description``, ``speakers``, ``duration_minutes``.
+        """
+        errors: List[str] = []
+        created_sessions: List[Dict[str, Any]] = []
+        created_contributions: List[Dict[str, Any]] = []
+
+        # 1. Create the event
+        result = await self._create_event_raw(
+            title=title,
+            category_id=category_id,
+            event_type=event_type,
+            start_date=start_date,
+            end_date=end_date,
+            timezone=timezone,
+            description=description,
+            location=location,
+            room=room,
+            speakers=speakers,
+        )
+
+        # Extract event_id from the response
+        event_id = result.get("id")
+        if event_id is None:
+            # Try to parse from a redirect URL if present
+            redirect_url = result.get("redirect", "") or result.get("url", "")
+            if redirect_url:
+                # URLs look like /event/1234/ or .../event/1234/manage/...
+                parts = redirect_url.rstrip("/").split("/")
+                for i, part in enumerate(parts):
+                    if part == "event" and i + 1 < len(parts):
+                        event_id = parts[i + 1]
+                        break
+
+        if event_id is None:
+            return [
+                types.TextContent(
+                    type="text",
+                    text=(
+                        "Event creation returned a response but the event ID "
+                        f"could not be determined.\n\nRaw response:\n"
+                        f"{json.dumps(result, indent=2)}"
+                    ),
+                )
+            ]
+
+        event_id = str(event_id)
+        event_url = f"{self.api.base_url}/event/{event_id}/"
+
+        # 2. Process agenda items
+        if agenda:
+            for item in agenda:
+                item_title = item.get("title", "Untitled")
+                contributions_list = item.get("contributions")
+
+                if contributions_list is not None:
+                    # This item is a session containing contributions
+                    try:
+                        session_result = await self._create_session_raw(
+                            event_id=event_id,
+                            title=item_title,
+                            description=item.get("description"),
+                        )
+                        session_id = str(session_result.get("id", "unknown"))
+                        created_sessions.append({
+                            "title": item_title,
+                            "id": session_id,
+                        })
+                    except Exception as exc:
+                        errors.append(
+                            f"Failed to create session '{item_title}': {exc}"
+                        )
+                        continue
+
+                    # Create each contribution inside the session
+                    for contrib in contributions_list:
+                        contrib_title = contrib.get("title", "Untitled")
+                        try:
+                            contrib_result = await self._create_contribution_raw(
+                                event_id=event_id,
+                                title=contrib_title,
+                                description=contrib.get("description"),
+                                duration_minutes=contrib.get("duration_minutes"),
+                                speakers=contrib.get("speakers"),
+                                session_id=session_id,
+                            )
+                            created_contributions.append({
+                                "title": contrib_title,
+                                "id": str(contrib_result.get("id", "unknown")),
+                                "session_id": session_id,
+                            })
+                        except Exception as exc:
+                            errors.append(
+                                f"Failed to create contribution '{contrib_title}' "
+                                f"in session '{item_title}': {exc}"
+                            )
+                else:
+                    # Standalone contribution (no session)
+                    try:
+                        contrib_result = await self._create_contribution_raw(
+                            event_id=event_id,
+                            title=item_title,
+                            description=item.get("description"),
+                            duration_minutes=item.get("duration_minutes"),
+                            speakers=item.get("speakers"),
+                        )
+                        created_contributions.append({
+                            "title": item_title,
+                            "id": str(contrib_result.get("id", "unknown")),
+                        })
+                    except Exception as exc:
+                        errors.append(
+                            f"Failed to create contribution '{item_title}': {exc}"
+                        )
+
+        # 3. Build comprehensive response
+        response = "Event with agenda created successfully!\n\n"
+        response += f"Event: {title}\n"
+        response += f"Event ID: {event_id}\n"
+        response += f"URL: {event_url}\n\n"
+
+        if created_sessions:
+            response += f"Sessions ({len(created_sessions)}):\n"
+            for session in created_sessions:
+                response += f"  - {session['title']} (ID: {session['id']})\n"
+            response += "\n"
+
+        if created_contributions:
+            response += f"Contributions ({len(created_contributions)}):\n"
+            for contrib in created_contributions:
+                line = f"  - {contrib['title']} (ID: {contrib['id']})"
+                if "session_id" in contrib:
+                    line += f" [session {contrib['session_id']}]"
+                response += line + "\n"
+            response += "\n"
+
+        if errors:
+            response += f"Errors ({len(errors)}):\n"
+            for error_msg in errors:
+                response += f"  - {error_msg}\n"
+            response += "\n"
+
+        return [types.TextContent(type="text", text=response)]
+
+    async def book_room(
+        self,
+        room_id: str,
+        location: str,
+        start_datetime: str,
+        end_datetime: str,
+        reason: str,
+        username: str,
+    ) -> list[types.TextContent]:
+        """Book a room via Indico's room booking API."""
+        try:
+            data = {
+                "room_id": room_id,
+                "start_dt": start_datetime,
+                "end_dt": end_datetime,
+                "booking_reason": reason,
+                "booked_for": username,
+            }
+
+            result = await self.api.post("/api/roomBooking/bookRoom.json", data)
+
+            response = "Room booking submitted!\n\n"
+            response += f"Room ID: {room_id}\n"
+            response += f"Location: {location}\n"
+            response += f"Start: {start_datetime}\n"
+            response += f"End: {end_datetime}\n"
+            response += f"Booked for: {username}\n"
+            response += f"Reason: {reason}\n"
+            response += f"\nResponse: {json.dumps(result, indent=2)}\n"
+
+            return [types.TextContent(type="text", text=response)]
+        except Exception as e:
+            return [
+                types.TextContent(
+                    type="text",
+                    text=f"Failed to book room: {e}\n\n"
+                    "Possible issues:\n"
+                    "- Room booking may require an API key (not Bearer token)\n"
+                    "- Check the room is available at the requested time\n"
+                    "- Verify room_id and location are correct",
+                )
+            ]
+
+    async def get_reservations(
+        self,
+        location: str,
+        from_date: Optional[str] = None,
+        to_date: Optional[str] = None,
+        booked_for: Optional[str] = None,
+        room_id: Optional[str] = None,
+    ) -> list[types.TextContent]:
+        """Get room reservations from Indico."""
+        try:
+            params: Dict[str, str] = {"pretty": "yes"}
+            if from_date:
+                params["from"] = from_date
+            if to_date:
+                params["to"] = to_date
+            if booked_for:
+                params["bookedfor"] = booked_for
+            if room_id:
+                params["room_id"] = room_id
+
+            result = await self.api.get(
+                f"/export/reservation/{location}.json", params
+            )
+
+            reservations = result.get("results", [])
+            count = result.get("count", len(reservations))
+
+            response = f"Found {count} reservations for {location}:\n\n"
+            for reservation in reservations[:20]:
+                res_id = reservation.get("id", "N/A")
+                room_name = reservation.get("room", {}).get("name", "N/A")
+                booked_for_name = reservation.get("booked_for", "N/A")
+                start = reservation.get("startDate", "N/A")
+                end = reservation.get("endDate", "N/A")
+                booking_reason = reservation.get("reason", "N/A")
+                response += f"  Reservation {res_id}:\n"
+                response += f"    Room: {room_name}\n"
+                response += f"    Booked for: {booked_for_name}\n"
+                response += f"    Start: {start}\n"
+                response += f"    End: {end}\n"
+                response += f"    Reason: {booking_reason}\n\n"
+
+            if count > 20:
+                response += f"... and {count - 20} more reservations\n"
+
+            return [types.TextContent(type="text", text=response)]
+        except Exception as e:
+            return [
+                types.TextContent(
+                    type="text",
+                    text=f"Failed to get reservations: {e}\n\n"
+                    "Possible issues:\n"
+                    "- Check your token has read:legacy_api scope\n"
+                    f"- Verify location '{location}' is valid\n"
+                    "- Ensure date format is YYYY-MM-DD",
                 )
             ]
 

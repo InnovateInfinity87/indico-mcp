@@ -37,6 +37,23 @@ try:
 except ImportError:
     from indico_api import IndicoAPI, IndicoClient
 
+# Shared JSON schema for speaker objects (used across multiple tool definitions)
+SPEAKER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "first_name": {"type": "string"},
+        "last_name": {"type": "string"},
+        "email": {"type": "string"},
+        "affiliation": {"type": "string"},
+    },
+    "required": ["first_name", "last_name"],
+}
+
+SPEAKERS_PROPERTY = {
+    "type": "array",
+    "items": SPEAKER_SCHEMA,
+}
+
 # Server configuration
 app: Server = Server("indico-mcp-server")
 
@@ -89,6 +106,11 @@ Available Tools:
 - get_user_info: Get current user information
 - get_files: Get all files for an event and download them - retrieves event details, lists files, and downloads all attachments
 - download_attachment: Download a single file attachment using its download URL (used internally by get_files)
+- create_session: Create a session within an event (requires manage permissions)
+- create_contribution: Create a contribution/talk with speakers (requires manage permissions)
+- add_timetable_entry: Schedule items in the event timetable
+- delete_timetable_entry: Remove timetable entries
+- create_event_with_agenda: Create event with full agenda in one call
 
 Configuration:
 Set the following environment variables or use the configure tool:
@@ -300,6 +322,10 @@ async def handle_list_tools() -> list[Tool]:
                         "type": "string",
                         "description": "Room name or ID",
                     },
+                    "speakers": {
+                        **SPEAKERS_PROPERTY,
+                        "description": "List of event speakers/chairpersons",
+                    },
                 },
                 "required": ["title", "category_id", "event_type"],
             },
@@ -450,6 +476,132 @@ async def handle_list_tools() -> list[Tool]:
                 "required": ["download_url"],
             },
         ),
+        Tool(
+            name="create_session",
+            description="Create a session within an existing event (requires manage permissions)",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "event_id": {"type": "string", "description": "Event ID to add session to"},
+                    "title": {"type": "string", "description": "Session title"},
+                    "description": {"type": "string", "description": "Session description"},
+                    "colors": {
+                        "type": "object",
+                        "properties": {
+                            "background": {"type": "string", "description": "Background color hex (e.g., '#1a1a5c')"},
+                            "text": {"type": "string", "description": "Text color hex (e.g., '#ffffff')"},
+                        },
+                        "description": "Session display colors",
+                    },
+                },
+                "required": ["event_id", "title"],
+            },
+        ),
+        Tool(
+            name="create_contribution",
+            description="Create a contribution/talk within an event, optionally in a session (requires manage permissions)",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "event_id": {"type": "string", "description": "Event ID to add contribution to"},
+                    "title": {"type": "string", "description": "Contribution title"},
+                    "description": {"type": "string", "description": "Contribution description"},
+                    "duration_minutes": {"type": "integer", "description": "Duration in minutes (default: 20)"},
+                    "speakers": {
+                        **SPEAKERS_PROPERTY,
+                        "description": "List of speakers for this contribution",
+                    },
+                    "session_id": {"type": "string", "description": "Session ID to assign contribution to (optional)"},
+                },
+                "required": ["event_id", "title"],
+            },
+        ),
+        Tool(
+            name="add_timetable_entry",
+            description="Schedule a session or contribution in the event timetable (requires manage permissions)",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "event_id": {"type": "string", "description": "Event ID"},
+                    "entry_type": {
+                        "type": "string",
+                        "enum": ["session_block", "contribution"],
+                        "description": "Type of timetable entry",
+                    },
+                    "object_id": {"type": "string", "description": "ID of the session or contribution to schedule"},
+                    "start_date": {"type": "string", "description": "Start date and time (ISO format)"},
+                    "duration_minutes": {"type": "integer", "description": "Duration in minutes"},
+                },
+                "required": ["event_id", "entry_type", "object_id", "start_date"],
+            },
+        ),
+        Tool(
+            name="delete_timetable_entry",
+            description="Remove a timetable entry from an event (requires manage permissions)",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "event_id": {"type": "string", "description": "Event ID"},
+                    "entry_id": {"type": "string", "description": "Timetable entry ID to remove"},
+                },
+                "required": ["event_id", "entry_id"],
+            },
+        ),
+        Tool(
+            name="create_event_with_agenda",
+            description="Create a new event with a full agenda (sessions and contributions) in one call. Items with 'contributions' key become sessions with nested talks; items without become standalone contributions.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Event title"},
+                    "category_id": {"type": "string", "description": "Category ID where to create the event"},
+                    "event_type": {
+                        "type": "string",
+                        "enum": ["lecture", "meeting", "conference"],
+                        "description": "Type of event",
+                    },
+                    "start_date": {"type": "string", "description": "Start date and time (ISO format)"},
+                    "end_date": {"type": "string", "description": "End date and time (ISO format)"},
+                    "timezone": {"type": "string", "description": "Timezone (e.g., Europe/Zurich)"},
+                    "description": {"type": "string", "description": "Event description"},
+                    "location": {"type": "string", "description": "Event location/venue"},
+                    "room": {"type": "string", "description": "Room name"},
+                    "speakers": {
+                        **SPEAKERS_PROPERTY,
+                        "description": "Event-level speakers/chairpersons",
+                    },
+                    "agenda": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": {"type": "string", "description": "Session or contribution title"},
+                                "description": {"type": "string"},
+                                "duration_minutes": {"type": "integer", "description": "Duration in minutes (for standalone contributions)"},
+                                "speakers": SPEAKERS_PROPERTY,
+                                "contributions": {
+                                    "type": "array",
+                                    "description": "If present, this item becomes a session with these contributions as talks",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "title": {"type": "string"},
+                                            "description": {"type": "string"},
+                                            "duration_minutes": {"type": "integer"},
+                                            "speakers": SPEAKERS_PROPERTY,
+                                        },
+                                        "required": ["title"],
+                                    },
+                                },
+                            },
+                            "required": ["title"],
+                        },
+                        "description": "Agenda items. Items with 'contributions' become sessions; items without become standalone contributions.",
+                    },
+                },
+                "required": ["title", "category_id", "event_type", "start_date", "end_date"],
+            },
+        ),
     ]
 
 
@@ -548,29 +700,35 @@ async def handle_call_tool(
                 arguments.get("include_sessions", False),
             )
         elif name == "create_event":
-            return [
-                types.TextContent(
-                    type="text",
-                    text="❌ Event creation not yet implemented. "
-                    "This feature requires additional API integration and permissions.",
-                )
-            ]
+            return await client.create_event(
+                title=arguments["title"],
+                category_id=arguments["category_id"],
+                event_type=arguments["event_type"],
+                start_date=arguments.get("start_date"),
+                end_date=arguments.get("end_date"),
+                timezone=arguments.get("timezone"),
+                description=arguments.get("description"),
+                location=arguments.get("location"),
+                room=arguments.get("room"),
+                speakers=arguments.get("speakers"),
+            )
         elif name == "book_room":
-            return [
-                types.TextContent(
-                    type="text",
-                    text="❌ Room booking not yet implemented. "
-                    "This feature requires additional API integration and proper authentication setup.",
-                )
-            ]
+            return await client.book_room(
+                room_id=arguments["room_id"],
+                location=arguments["location"],
+                start_datetime=arguments["start_datetime"],
+                end_datetime=arguments["end_datetime"],
+                reason=arguments["reason"],
+                username=arguments["username"],
+            )
         elif name == "get_reservations":
-            return [
-                types.TextContent(
-                    type="text",
-                    text="❌ Reservation listing not yet implemented. "
-                    "This feature requires additional API integration.",
-                )
-            ]
+            return await client.get_reservations(
+                location=arguments["location"],
+                from_date=arguments.get("from_date"),
+                to_date=arguments.get("to_date"),
+                booked_for=arguments.get("booked_for"),
+                room_id=arguments.get("room_id"),
+            )
         elif name == "search_categories":
             return await client.search_categories(
                 arguments.get("category_id", "0"), arguments.get("limit")
@@ -588,6 +746,49 @@ async def handle_call_tool(
         elif name == "download_attachment":
             return await client.download_single_attachment(
                 arguments["download_url"], arguments.get("filename")
+            )
+        elif name == "create_session":
+            return await client.create_session(
+                event_id=arguments["event_id"],
+                title=arguments["title"],
+                description=arguments.get("description"),
+                colors=arguments.get("colors"),
+            )
+        elif name == "create_contribution":
+            return await client.create_contribution(
+                event_id=arguments["event_id"],
+                title=arguments["title"],
+                description=arguments.get("description"),
+                duration_minutes=arguments.get("duration_minutes"),
+                speakers=arguments.get("speakers"),
+                session_id=arguments.get("session_id"),
+            )
+        elif name == "add_timetable_entry":
+            return await client.add_timetable_entry(
+                event_id=arguments["event_id"],
+                entry_type=arguments["entry_type"],
+                object_id=arguments["object_id"],
+                start_date=arguments["start_date"],
+                duration_minutes=arguments.get("duration_minutes"),
+            )
+        elif name == "delete_timetable_entry":
+            return await client.delete_timetable_entry(
+                event_id=arguments["event_id"],
+                entry_id=arguments["entry_id"],
+            )
+        elif name == "create_event_with_agenda":
+            return await client.create_event_with_agenda(
+                title=arguments["title"],
+                category_id=arguments["category_id"],
+                event_type=arguments["event_type"],
+                start_date=arguments["start_date"],
+                end_date=arguments["end_date"],
+                timezone=arguments.get("timezone"),
+                description=arguments.get("description"),
+                location=arguments.get("location"),
+                room=arguments.get("room"),
+                speakers=arguments.get("speakers"),
+                agenda=arguments.get("agenda"),
             )
         else:
             return [
